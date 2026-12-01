@@ -30,10 +30,10 @@ COLOR_BG_PANEL = "#f4f7f9"
 COLOR_SIDEBAR = "#aebde6"
 COLOR_SIDEBAR_ACTIVE = "#dce4f2"
 COLOR_CARD = "#ffffff"
+COLOR_CARD_BORDER = "#1e293b"
 COLOR_PRIMARY = "#1e293b"
 COLOR_TEXT_MUTED = "#475569"
 COLOR_BORDER = "#cbd5e1"
-COLOR_ROW_ALT = "#f8fafc"
 COLOR_SUCCESS_BG = "#d1fae5"
 COLOR_SUCCESS_TXT = "#065f46"
 COLOR_WARN_BG = "#fef3c7"
@@ -58,68 +58,21 @@ MAX_DIGITOS_TELEFONO = 15           # Máximo 15 dígitos en teléfono de provee
 
 
 # ============================================================================
-# UTILIDADES DE CONTROL DE TEXTO Y LÍMITES DE TÍTULOS
-# ============================================================================
-def acotar_texto(texto: str, max_chars: int = 52) -> str:
-    """
-    Normaliza espacios y limita la longitud máxima de títulos o nombres largos
-    agregando elipsis ('…') para evitar recortes abruptos o desbordamientos.
-    """
-    limpio = " ".join(str(texto or "").split())
-    if max_chars is not None and len(limpio) > max_chars:
-        return limpio[: max(1, max_chars - 1)].rstrip() + "…"
-    return limpio
-
-
-def vincular_wrap_dinamico(
-    label: ctk.CTkLabel,
-    contenedor,
-    margen_px: int = 24,
-    max_wrap: int = 720,
-    min_wrap: int = 150
-):
-    """
-    Ajusta automáticamente el wraplength de un CTkLabel según el ancho disponible
-    de su contenedor padre, imponiendo un límite de crecimiento horizontal.
-    """
-    ultimo_ancho = [-1]
-
-    def _actualizar_wrap(event=None):
-        try:
-            if not label.winfo_exists() or not contenedor.winfo_exists():
-                return
-            ancho = event.width if (event and getattr(event, "width", 0) > 1) else contenedor.winfo_width()
-            if ancho <= 1:
-                return
-            if abs(ancho - ultimo_ancho[0]) < 8:
-                return
-            ultimo_ancho[0] = ancho
-            nuevo_wrap = max(min_wrap, min(max_wrap, ancho - margen_px))
-            label.configure(wraplength=nuevo_wrap)
-        except Exception:
-            pass
-
-    contenedor.bind("<Configure>", _actualizar_wrap, add="+")
-    label.after(40, _actualizar_wrap)
-
-
-# ============================================================================
-# GESTOR DE ACCESIBILIDAD (ESCALADO MANUAL DE TAMAÑO DE LETRA)
+# GESTOR DE ACCESIBILIDAD (ESCALADO MANUAL CON LÍMITE SUPERIOR DE LETRA)
 # ============================================================================
 class AccesibilidadManager:
     """
-    Permite aumentar o disminuir manualmente el tamaño de letra en el área de
-    trabajo para facilitar la lectura a personas de la tercera edad, manteniendo
-    fija la escala del menú lateral al 130%.
+    Permite aumentar o disminuir manualmente el tamaño de letra en toda la
+    interfaz aplicando un límite superior por widget para evitar desbordes
+    y textos exagerados, sin reducir el espacio disponible.
     """
     _instancia = None
     ESCALAS_DISPONIBLES = [0.90, 1.00, 1.15, 1.30, 1.45]
-    ESCALA_MENU_FIJA = 1.30
 
     def __new__(cls):
         if cls._instancia is None:
             cls._instancia = super(AccesibilidadManager, cls).__new__(cls)
-            cls._instancia.indice_escala = 1  # 1.00 (100% por defecto en contenido)
+            cls._instancia.indice_escala = 1  # 1.00 (100% por defecto)
             cls._instancia._observadores = []
         return cls._instancia
 
@@ -156,12 +109,25 @@ class AccesibilidadManager:
             except Exception:
                 pass
 
-    def aplicar_a_widget(self, widget, factor_forzado: float | None = None):
+    @staticmethod
+    def _limite_fuente_para_widget(widget, base_sz: int) -> int:
         """
-        Recorre recursivamente los widgets y escala sus fuentes y alturas base.
-        Si un contenedor tiene '_ignorar_escalado_dinamico = True' y no se pasa
-        'factor_forzado', se omite por completo para que permanezca inmóvil.
+        Define el tamaño máximo permitido para cada widget según su tipo y tamaño base:
+        - Títulos ya grandes (>= 20px) o botones tienen un tope más estricto para no desbordarse.
+        - Textos pequeños/medianos pueden crecer más sin pasarse del límite.
         """
+        if isinstance(widget, ctk.CTkButton):
+            if base_sz >= 13:
+                return base_sz + 2
+            return base_sz + 3
+        if base_sz >= 22:
+            return base_sz + 3
+        if base_sz >= 16:
+            return base_sz + 4
+        return base_sz + 5
+
+    def aplicar_a_widget(self, widget):
+        """Recorre recursivamente los widgets y escala sus fuentes con límite superior."""
         if widget is None:
             return
         try:
@@ -170,12 +136,9 @@ class AccesibilidadManager:
         except Exception:
             return
 
-        if factor_forzado is None and getattr(widget, "_ignorar_escalado_dinamico", False):
-            return
+        factor = self.escala
 
-        factor = factor_forzado if factor_forzado is not None else self.escala
-
-        # Escalar fuente si el widget la soporta
+        # Escalar fuente si el widget la soporta, respetando su tope máximo
         try:
             fuente_actual = widget.cget("font")
             if fuente_actual is not None:
@@ -194,7 +157,9 @@ class AccesibilidadManager:
 
                 if hasattr(widget, "_acc_base_font"):
                     fam, base_sz, peso = widget._acc_base_font
-                    nuevo_sz = max(9, int(round(base_sz * factor)))
+                    escalado = int(round(base_sz * factor))
+                    tope_max = self._limite_fuente_para_widget(widget, base_sz)
+                    nuevo_sz = max(9, min(escalado, tope_max))
                     if peso and peso != "normal":
                         widget.configure(font=(fam, nuevo_sz, peso))
                     else:
@@ -202,7 +167,7 @@ class AccesibilidadManager:
         except Exception:
             pass
 
-        # Escalar altura de controles interactivos para que la letra grande no se recorte
+        # Ajustar ligeramente la altura de controles interactivos si crece la letra
         if isinstance(widget, (ctk.CTkButton, ctk.CTkEntry, ctk.CTkComboBox)):
             try:
                 if not hasattr(widget, "_acc_base_height"):
@@ -210,13 +175,14 @@ class AccesibilidadManager:
                     if isinstance(h_actual, (int, float)) and h_actual > 0:
                         widget._acc_base_height = float(h_actual)
                 if hasattr(widget, "_acc_base_height"):
-                    nueva_h = int(round(widget._acc_base_height * (1.0 + (factor - 1.0) * 0.55)))
+                    factor_h = min(factor, 1.20)
+                    nueva_h = int(round(widget._acc_base_height * (1.0 + (factor_h - 1.0) * 0.45)))
                     widget.configure(height=max(24, nueva_h))
             except Exception:
                 pass
 
         for hijo in widget.winfo_children():
-            self.aplicar_a_widget(hijo, factor_forzado=factor_forzado)
+            self.aplicar_a_widget(hijo)
 
 
 def crear_barra_accesibilidad(parent, fg_color="transparent") -> ctk.CTkFrame:
@@ -226,20 +192,20 @@ def crear_barra_accesibilidad(parent, fg_color="transparent") -> ctk.CTkFrame:
 
     ctk.CTkLabel(
         barra,
-        text="Letra:",
-        font=("Helvetica", 11, "bold"),
+        text="Tamaño letra:",
+        font=("Helvetica", 12, "bold"),
         text_color=COLOR_PRIMARY
-    ).pack(side="left", padx=(6, 4), pady=4)
+    ).pack(side="left", padx=(6, 6), pady=4)
 
     btn_menos = ctk.CTkButton(
         barra,
         text="A-",
-        width=36,
-        height=28,
+        width=38,
+        height=30,
         fg_color="#e2e8f0",
         hover_color="#cbd5e1",
         text_color=COLOR_PRIMARY,
-        font=("Helvetica", 11, "bold"),
+        font=("Helvetica", 12, "bold"),
         command=acc.disminuir_letra
     )
     btn_menos.pack(side="left", padx=2, pady=4)
@@ -247,21 +213,21 @@ def crear_barra_accesibilidad(parent, fg_color="transparent") -> ctk.CTkFrame:
     lbl_porcentaje = ctk.CTkLabel(
         barra,
         text=acc.porcentaje_texto,
-        width=44,
-        font=("Helvetica", 11, "bold"),
+        width=48,
+        font=("Helvetica", 12, "bold"),
         text_color=COLOR_PRIMARY
     )
-    lbl_porcentaje.pack(side="left", padx=3, pady=4)
+    lbl_porcentaje.pack(side="left", padx=4, pady=4)
 
     btn_mas = ctk.CTkButton(
         barra,
         text="A+",
-        width=36,
-        height=28,
+        width=38,
+        height=30,
         fg_color=COLOR_PRIMARY,
         hover_color="#0f172a",
         text_color="white",
-        font=("Helvetica", 11, "bold"),
+        font=("Helvetica", 12, "bold"),
         command=acc.aumentar_letra
     )
     btn_mas.pack(side="left", padx=(2, 6), pady=4)
@@ -1004,36 +970,27 @@ class Producto:
 # ============================================================================
 def mostrar_modal_ticket(parent, titulo_ventana: str, texto_ticket: str, nombre_archivo_sugerido: str):
     acc = AccesibilidadManager()
-    factor_ventana = min(acc.escala, 1.25)
+    factor_ventana = min(acc.escala, 1.20)
 
     modal = ctk.CTkToplevel(parent)
-    modal.title(acotar_texto(titulo_ventana, 48))
+    modal.title(titulo_ventana)
     modal.geometry(f"{int(470 * factor_ventana)}x{int(580 * factor_ventana)}")
     modal.grab_set()
 
     inner = ctk.CTkFrame(modal, fg_color=COLOR_BG_PANEL)
-    inner.pack(fill="both", expand=True, padx=18, pady=18)
+    inner.pack(fill="both", expand=True, padx=20, pady=20)
 
-    lbl_tit = ctk.CTkLabel(
-        inner,
-        text=acotar_texto(titulo_ventana, 46),
-        font=("Helvetica", 16, "bold"),
-        text_color=COLOR_PRIMARY,
-        anchor="w",
-        justify="left"
-    )
-    lbl_tit.pack(fill="x", pady=(0, 8))
-    vincular_wrap_dinamico(lbl_tit, inner, margen_px=12, max_wrap=520)
+    ctk.CTkLabel(inner, text=titulo_ventana, font=("Helvetica", 16, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 10))
 
     textbox = ctk.CTkTextbox(
         inner,
         font=("Courier New", 12),
         fg_color="#ffffff",
         text_color="#0f172a",
-        border_width=1,
-        border_color=COLOR_BORDER
+        border_width=2,
+        border_color=COLOR_CARD_BORDER
     )
-    textbox.pack(fill="both", expand=True, pady=(0, 12))
+    textbox.pack(fill="both", expand=True, pady=(0, 14))
     textbox.insert("1.0", texto_ticket)
     textbox.configure(state="disabled")
 
@@ -1086,59 +1043,12 @@ class VistaBase(ctk.CTkFrame, ABC):
     def actualizar_datos(self):
         pass
 
-    def reajustar_por_zoom(self):
-        """Hook opcional para vistas que recalculan geometrías de tarjetas al cambiar zoom."""
-        pass
-
     def refrescar_vistas_relacionadas(self):
         dashboard = getattr(self.controller, "dashboard_view", None)
         if dashboard is not None:
             dashboard.actualizar_catalogos()
         else:
             self.actualizar_datos()
-
-    def crear_encabezado_modulo(self, parent, titulo: str, subtitulo: str, botones_builder=None):
-        """
-        Construye un encabezado compacto con límite de crecimiento en título y
-        subtítulo para que nunca recorten caracteres ni desplacen botones.
-        """
-        header = ctk.CTkFrame(parent, fg_color="transparent")
-        header.pack(fill="x", pady=(0, 10))
-        header.grid_columnconfigure(0, weight=1)
-        header.grid_columnconfigure(1, weight=0)
-
-        textos = ctk.CTkFrame(header, fg_color="transparent")
-        textos.grid(row=0, column=0, sticky="ew", padx=(0, 12))
-
-        lbl_titulo = ctk.CTkLabel(
-            textos,
-            text=acotar_texto(titulo, 52),
-            font=("Helvetica", 22, "bold"),
-            text_color=COLOR_PRIMARY,
-            anchor="w",
-            justify="left"
-        )
-        lbl_titulo.pack(anchor="w", fill="x")
-
-        lbl_sub = ctk.CTkLabel(
-            textos,
-            text=acotar_texto(subtitulo, 115),
-            font=("Helvetica", 12),
-            text_color=COLOR_TEXT_MUTED,
-            anchor="w",
-            justify="left"
-        )
-        lbl_sub.pack(anchor="w", fill="x", pady=(1, 0))
-
-        vincular_wrap_dinamico(lbl_titulo, textos, margen_px=8, max_wrap=680)
-        vincular_wrap_dinamico(lbl_sub, textos, margen_px=8, max_wrap=740)
-
-        if botones_builder is not None:
-            acciones = ctk.CTkFrame(header, fg_color="transparent")
-            acciones.grid(row=0, column=1, sticky="ne")
-            botones_builder(acciones)
-
-        return header
 
 
 # ============================================================================
@@ -1153,57 +1063,49 @@ class LoginView(VistaBase):
             )
 
         top_acc = ctk.CTkFrame(self, fg_color="transparent")
-        top_acc.pack(fill="x", padx=20, pady=12)
+        top_acc.pack(fill="x", padx=24, pady=16)
         barra_acc = crear_barra_accesibilidad(top_acc, fg_color=COLOR_CARD)
+        barra_acc.configure(border_width=2, border_color=COLOR_CARD_BORDER)
         barra_acc.pack(side="right")
 
         center_frame = ctk.CTkFrame(self, fg_color="transparent")
-        center_frame.place(relx=0.5, rely=0.50, anchor="center")
+        center_frame.place(relx=0.5, rely=0.52, anchor="center")
 
-        logo_box = ctk.CTkFrame(center_frame, fg_color="#e2e8f0", width=64, height=64, corner_radius=14)
-        logo_box.pack(pady=(0, 10))
+        logo_box = ctk.CTkFrame(center_frame, fg_color="#e2e8f0", width=60, height=60, corner_radius=12, border_width=2, border_color=COLOR_CARD_BORDER)
+        logo_box.pack(pady=(0, 12))
         logo_box.pack_propagate(False)
-        ctk.CTkLabel(logo_box, text="A", font=("Helvetica", 28, "bold"), text_color=COLOR_PRIMARY).pack(expand=True)
+        ctk.CTkLabel(logo_box, text="A", font=("Helvetica", 26, "bold"), text_color=COLOR_PRIMARY).pack(expand=True)
 
         ctk.CTkLabel(
             center_frame,
-            text=acotar_texto("Abarrotes Lupita — Punto de Venta", 44),
-            font=("Helvetica", 21, "bold"),
-            text_color=COLOR_PRIMARY,
-            wraplength=520,
-            justify="center"
-        ).pack(pady=(0, 14))
+            text="Abarrotes Lupita — Punto de Venta",
+            font=("Helvetica", 20, "bold"),
+            text_color=COLOR_PRIMARY
+        ).pack(pady=(0, 18))
 
         card = ctk.CTkFrame(
             center_frame,
             fg_color=COLOR_CARD,
-            corner_radius=14,
-            border_width=1,
-            border_color=COLOR_BORDER
+            corner_radius=16,
+            border_width=2,
+            border_color=COLOR_CARD_BORDER
         )
         card.pack()
 
         inner = ctk.CTkFrame(card, fg_color="transparent")
-        inner.pack(fill="both", expand=True, padx=36, pady=26)
+        inner.pack(fill="both", expand=True, padx=36, pady=30)
 
-        ctk.CTkLabel(inner, text="Iniciar sesión", font=("Helvetica", 18, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 2))
-        ctk.CTkLabel(
-            inner,
-            text="Ingresa tus credenciales de acceso al mostrador.",
-            font=("Helvetica", 12),
-            text_color=COLOR_TEXT_MUTED,
-            wraplength=390,
-            justify="left"
-        ).pack(anchor="w", pady=(0, 14))
+        ctk.CTkLabel(inner, text="Iniciar sesión", font=("Helvetica", 18, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 4))
+        ctk.CTkLabel(inner, text="Ingresa tus credenciales de acceso.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).pack(anchor="w", pady=(0, 18))
 
         ctk.CTkLabel(inner, text="Correo o Usuario", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 3))
-        self.user = ctk.CTkEntry(inner, placeholder_text="ej. Juan o cajero@abarrotes.com", width=390, height=42, fg_color="#f8fafc", border_color=COLOR_BORDER)
-        self.user.pack(fill="x", pady=(0, 12))
+        self.user = ctk.CTkEntry(inner, placeholder_text="ej. Juan o cajero@abarrotes.com", width=330, height=40, fg_color="#f8fafc", border_color=COLOR_CARD_BORDER, border_width=1)
+        self.user.pack(fill="x", pady=(0, 14))
         self.user.bind("<Return>", lambda e: self.pwd.focus())
 
         ctk.CTkLabel(inner, text="Contraseña", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 3))
-        self.pwd = ctk.CTkEntry(inner, placeholder_text="********", show="*", width=390, height=42, fg_color="#f8fafc", border_color=COLOR_BORDER)
-        self.pwd.pack(fill="x", pady=(0, 18))
+        self.pwd = ctk.CTkEntry(inner, placeholder_text="********", show="*", width=330, height=40, fg_color="#f8fafc", border_color=COLOR_CARD_BORDER, border_width=1)
+        self.pwd.pack(fill="x", pady=(0, 22))
         self.pwd.bind("<Return>", lambda e: self.autenticar())
 
         ctk.CTkButton(
@@ -1211,7 +1113,7 @@ class LoginView(VistaBase):
             text="Ingresar al sistema",
             fg_color=COLOR_PRIMARY,
             hover_color="#0f172a",
-            height=44,
+            height=42,
             font=("Helvetica", 13, "bold"),
             command=self.autenticar
         ).pack(fill="x")
@@ -1284,45 +1186,43 @@ class PuntoDeVentaView(VistaBase):
         self.carrito = {}
         self.productos_cache = []
         self.total_venta = 0.0
-        self._ultimo_ancho_catalogo = -1
 
         self.grid_columnconfigure(0, weight=3)
         self.grid_columnconfigure(1, weight=2)
         self.grid_rowconfigure(0, weight=1)
 
         left_pane = ctk.CTkFrame(self, fg_color="transparent")
-        left_pane.grid(row=0, column=0, sticky="nsew", padx=18, pady=14)
+        left_pane.grid(row=0, column=0, sticky="nsew", padx=28, pady=24)
 
-        self.crear_encabezado_modulo(
-            left_pane,
-            "Punto de Venta",
-            "Escanea el código de barras o haz clic en un producto para agregarlo.",
-            lambda acc_box: ctk.CTkButton(
-                acc_box, text="↻ Actualizar", width=110, height=34,
-                fg_color=COLOR_PRIMARY, font=("Helvetica", 12, "bold"),
-                command=self.refrescar_vistas_relacionadas
-            ).pack(side="right")
-        )
+        header = ctk.CTkFrame(left_pane, fg_color="transparent")
+        header.pack(fill="x", pady=(0, 10))
+        encabezado_textos = ctk.CTkFrame(header, fg_color="transparent")
+        encabezado_textos.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ctk.CTkLabel(encabezado_textos, text="Punto de Venta", font=("Helvetica", 24, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w")
+        ctk.CTkLabel(encabezado_textos, text="Escanea el código de barras o haz clic en un producto para agregarlo.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED, wraplength=540, justify="left").pack(anchor="w")
 
-        self.banner_turno = ctk.CTkFrame(left_pane, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=8)
-        self.banner_turno.pack(fill="x", pady=(0, 8))
-        self.banner_turno.grid_columnconfigure(0, weight=1)
+        ctk.CTkButton(
+            header, text="↻ Actualizar", width=115, height=36,
+            fg_color=COLOR_PRIMARY, font=("Helvetica", 12, "bold"),
+            command=self.refrescar_vistas_relacionadas
+        ).pack(side="right")
 
+        self.banner_turno = ctk.CTkFrame(left_pane, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=8)
+        self.banner_turno.pack(fill="x", pady=(0, 12))
         self.lbl_estado_caja = ctk.CTkLabel(
             self.banner_turno,
             text="Verificando estado de caja...",
             font=("Helvetica", 12, "bold"),
             text_color=COLOR_TEXT_MUTED,
-            anchor="w",
+            wraplength=520,
             justify="left"
         )
-        self.lbl_estado_caja.grid(row=0, column=0, sticky="ew", padx=12, pady=8)
-        vincular_wrap_dinamico(self.lbl_estado_caja, self.banner_turno, margen_px=165, max_wrap=660)
+        self.lbl_estado_caja.pack(side="left", fill="x", expand=True, padx=14, pady=9)
 
         self.btn_ir_corte = ctk.CTkButton(
             self.banner_turno,
             text="Ir a Corte de Caja",
-            width=135,
+            width=145,
             height=30,
             fg_color=COLOR_PRIMARY,
             font=("Helvetica", 11, "bold"),
@@ -1330,13 +1230,14 @@ class PuntoDeVentaView(VistaBase):
         )
 
         search_bar = ctk.CTkFrame(left_pane, fg_color="transparent")
-        search_bar.pack(fill="x", pady=(0, 8))
+        search_bar.pack(fill="x", pady=(0, 10))
         self.entry_buscar = ctk.CTkEntry(
             search_bar,
             placeholder_text="Buscar por nombre o escanear código de barras + Enter...",
-            height=38,
+            height=40,
             fg_color="#ffffff",
-            border_color=COLOR_BORDER,
+            border_color=COLOR_CARD_BORDER,
+            border_width=1,
             font=("Helvetica", 12)
         )
         self.entry_buscar.pack(side="left", fill="x", expand=True, padx=(0, 8))
@@ -1344,7 +1245,7 @@ class PuntoDeVentaView(VistaBase):
         self.entry_buscar.bind("<Return>", self._procesar_escaneo_enter)
 
         ctk.CTkButton(
-            search_bar, text="Limpiar", width=78, height=38,
+            search_bar, text="Limpiar", width=80, height=40,
             fg_color="#e2e8f0", text_color=COLOR_PRIMARY, hover_color="#cbd5e1",
             font=("Helvetica", 12, "bold"),
             command=self._limpiar_busqueda
@@ -1352,55 +1253,55 @@ class PuntoDeVentaView(VistaBase):
 
         self.products_grid = ctk.CTkScrollableFrame(left_pane, fg_color="transparent")
         self.products_grid.pack(fill="both", expand=True)
-        self.products_grid.bind("<Configure>", self._al_redimensionar_catalogo, add="+")
 
-        right_pane = ctk.CTkFrame(self, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=0)
+        right_pane = ctk.CTkFrame(self, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=0)
         right_pane.grid(row=0, column=1, sticky="nsew")
 
-        ctk.CTkLabel(right_pane, text="Ticket de Venta", font=("Helvetica", 18, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", padx=18, pady=(16, 6))
+        ctk.CTkLabel(right_pane, text="Ticket de Venta", font=("Helvetica", 18, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", padx=20, pady=(20, 8))
 
         self.cart_frame = ctk.CTkScrollableFrame(right_pane, fg_color="transparent")
         self.cart_frame.pack(fill="both", expand=True, padx=10)
 
         bottom_box = ctk.CTkFrame(right_pane, fg_color="transparent")
-        bottom_box.pack(side="bottom", fill="x", padx=18, pady=14)
+        bottom_box.pack(side="bottom", fill="x", padx=20, pady=18)
 
-        ctk.CTkFrame(bottom_box, fg_color=COLOR_BORDER, height=2).pack(fill="x", pady=(0, 10))
+        ctk.CTkFrame(bottom_box, fg_color=COLOR_CARD_BORDER, height=2).pack(fill="x", pady=(0, 12))
 
         total_frame = ctk.CTkFrame(bottom_box, fg_color="transparent")
-        total_frame.pack(fill="x", pady=(0, 8))
+        total_frame.pack(fill="x", pady=(0, 10))
         ctk.CTkLabel(total_frame, text="Total a Pagar:", font=("Helvetica", 15, "bold"), text_color=COLOR_PRIMARY).pack(side="left")
-        self.lbl_total = ctk.CTkLabel(total_frame, text="$0.00", font=("Helvetica", 23, "bold"), text_color=COLOR_SUCCESS_TXT)
+        self.lbl_total = ctk.CTkLabel(total_frame, text="$0.00", font=("Helvetica", 22, "bold"), text_color=COLOR_SUCCESS_TXT)
         self.lbl_total.pack(side="right")
 
-        ctk.CTkLabel(bottom_box, text="Método de pago (selecciona una opción)", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 3))
+        ctk.CTkLabel(bottom_box, text="Método de pago:", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 4))
         self.combo_metodo = ctk.CTkComboBox(
             bottom_box,
             values=["Efectivo", "Tarjeta"],
             state="readonly",
             fg_color="#f8fafc",
-            border_color=COLOR_BORDER,
-            height=36,
-            font=("Helvetica", 13, "bold"),
+            border_color=COLOR_CARD_BORDER,
+            height=38,
+            font=("Helvetica", 12, "bold"),
             command=self._al_cambiar_metodo_pago
         )
         self.combo_metodo.set("Efectivo")
-        self.combo_metodo.pack(fill="x", pady=(0, 8))
+        self.combo_metodo.pack(fill="x", pady=(0, 10))
 
-        self.panel_efectivo = ctk.CTkFrame(bottom_box, fg_color=COLOR_BG_PANEL, border_width=1, border_color=COLOR_BORDER, corner_radius=8)
-        self.panel_efectivo.pack(fill="x", pady=(0, 10))
+        self.panel_efectivo = ctk.CTkFrame(bottom_box, fg_color=COLOR_BG_PANEL, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=8)
+        self.panel_efectivo.pack(fill="x", pady=(0, 12))
 
         pago_row = ctk.CTkFrame(self.panel_efectivo, fg_color="transparent")
-        pago_row.pack(fill="x", padx=12, pady=(8, 6))
+        pago_row.pack(fill="x", padx=12, pady=(10, 6))
         ctk.CTkLabel(pago_row, text="Paga con ($):", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(side="left")
         self.entry_pago_con = ctk.CTkEntry(
             pago_row,
             placeholder_text="0.00",
             width=155,
-            height=36,
+            height=38,
             fg_color="#ffffff",
-            border_color=COLOR_BORDER,
-            font=("Helvetica", 14, "bold")
+            border_color=COLOR_CARD_BORDER,
+            border_width=1,
+            font=("Helvetica", 13, "bold")
         )
         self.entry_pago_con.pack(side="right")
         configurar_entrada_numerica(
@@ -1413,13 +1314,13 @@ class PuntoDeVentaView(VistaBase):
         self.entry_pago_con.bind("<Return>", lambda e: self.procesar_pago())
 
         quick_row = ctk.CTkFrame(self.panel_efectivo, fg_color="transparent")
-        quick_row.pack(fill="x", padx=12, pady=(0, 6))
+        quick_row.pack(fill="x", padx=12, pady=(0, 8))
         for etiqueta, monto in [("Exacto", None), ("$50", 50), ("$100", 100), ("$200", 200), ("$500", 500)]:
             ctk.CTkButton(
                 quick_row,
                 text=etiqueta,
-                height=28,
-                width=50,
+                height=30,
+                width=54,
                 fg_color="#e2e8f0",
                 hover_color="#cbd5e1",
                 text_color=COLOR_PRIMARY,
@@ -1428,9 +1329,9 @@ class PuntoDeVentaView(VistaBase):
             ).pack(side="left", expand=True, padx=2)
 
         feria_row = ctk.CTkFrame(self.panel_efectivo, fg_color="transparent")
-        feria_row.pack(fill="x", padx=12, pady=(2, 8))
+        feria_row.pack(fill="x", padx=12, pady=(2, 10))
         ctk.CTkLabel(feria_row, text="Cambio (Feria):", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(side="left")
-        self.lbl_feria = ctk.CTkLabel(feria_row, text="$0.00", font=("Helvetica", 16, "bold"), text_color=COLOR_TEXT_MUTED)
+        self.lbl_feria = ctk.CTkLabel(feria_row, text="$0.00", font=("Helvetica", 15, "bold"), text_color=COLOR_TEXT_MUTED)
         self.lbl_feria.pack(side="right")
 
         self.btn_cobrar = ctk.CTkButton(
@@ -1439,24 +1340,12 @@ class PuntoDeVentaView(VistaBase):
             fg_color=COLOR_PRIMARY,
             hover_color="#0f172a",
             text_color="white",
-            height=44,
-            font=("Helvetica", 14, "bold"),
+            height=46,
+            font=("Helvetica", 13, "bold"),
             corner_radius=8,
             command=self.procesar_pago
         )
         self.btn_cobrar.pack(fill="x")
-
-    def reajustar_por_zoom(self):
-        self._renderizar_catalogo()
-        self.dibujar_carrito()
-
-    def _al_redimensionar_catalogo(self, event=None):
-        ancho = event.width if (event and getattr(event, "width", 0) > 1) else self.products_grid.winfo_width()
-        if ancho <= 1:
-            return
-        if abs(ancho - self._ultimo_ancho_catalogo) >= 24:
-            self._ultimo_ancho_catalogo = ancho
-            self._renderizar_catalogo()
 
     def _ir_a_corte(self):
         dashboard = getattr(self.controller, "dashboard_view", None)
@@ -1465,7 +1354,7 @@ class PuntoDeVentaView(VistaBase):
 
     def _al_cambiar_metodo_pago(self, metodo: str):
         if metodo == "Efectivo":
-            self.panel_efectivo.pack(fill="x", pady=(0, 10), before=self.btn_cobrar)
+            self.panel_efectivo.pack(fill="x", pady=(0, 12), before=self.btn_cobrar)
             self._recalcular_feria()
         else:
             self.panel_efectivo.pack_forget()
@@ -1532,7 +1421,7 @@ class PuntoDeVentaView(VistaBase):
 
         if estado == "ABIERTO_HOY":
             bal = self.db.calcular_balance_corte(corte["corteId"])
-            self.banner_turno.configure(fg_color=COLOR_SUCCESS_BG, border_color="#a7f3d0")
+            self.banner_turno.configure(fg_color=COLOR_SUCCESS_BG, border_color=COLOR_SUCCESS_TXT)
             self.lbl_estado_caja.configure(
                 text=(
                     f"● Turno #{corte['corteId']} (Hoy)  |  Fondo: ${bal['fondo_inicial']:,.2f}  |  "
@@ -1541,32 +1430,30 @@ class PuntoDeVentaView(VistaBase):
                 ),
                 text_color=COLOR_SUCCESS_TXT
             )
-            self.btn_ir_corte.grid_forget()
+            self.btn_ir_corte.pack_forget()
         elif estado == "REZAGADO":
-            self.banner_turno.configure(fg_color=COLOR_DANGER_BG, border_color="#fca5a5")
+            self.banner_turno.configure(fg_color=COLOR_DANGER_BG, border_color=COLOR_DANGER_TXT)
             self.lbl_estado_caja.configure(
                 text=f"⛔ Corte #{corte['corteId']} pendiente del {str(corte['corteFechaApertura'])[:10]}: ciérralo antes de vender hoy.",
                 text_color=COLOR_DANGER_TXT
             )
-            self.btn_ir_corte.configure(text="Cerrar Corte Anterior", fg_color="#991b1b")
-            self.btn_ir_corte.grid(row=0, column=1, padx=10, pady=6)
+            self.btn_ir_corte.configure(text="Cerrar Corte", fg_color="#991b1b")
+            self.btn_ir_corte.pack(side="right", padx=12, pady=6)
         else:
-            self.banner_turno.configure(fg_color=COLOR_WARN_BG, border_color="#fde68a")
+            self.banner_turno.configure(fg_color=COLOR_WARN_BG, border_color=COLOR_WARN_TXT)
             self.lbl_estado_caja.configure(
                 text="⚠ Caja cerrada: abre tu turno de hoy antes de registrar ventas.",
                 text_color=COLOR_WARN_TXT
             )
-            self.btn_ir_corte.configure(text="Abrir Caja Hoy", fg_color=COLOR_PRIMARY)
-            self.btn_ir_corte.grid(row=0, column=1, padx=10, pady=6)
+            self.btn_ir_corte.configure(text="Abrir Caja", fg_color=COLOR_PRIMARY)
+            self.btn_ir_corte.pack(side="right", padx=12, pady=6)
 
         productos = self.db.ejecutar_consulta(
             """
-            SELECT p.productoId, p.productoNombre, p.productoCodigoBarras,
-                   p.productoPrecioVenta, p.productoStockActual, p.productoStockMinimo,
-                   pr.proveedorNombreEmpresa
-            FROM producto p
-            LEFT JOIN proveedor pr ON pr.proveedorId = p.productoProveedorId
-            ORDER BY p.productoNombre
+            SELECT productoId, productoNombre, productoCodigoBarras,
+                   productoPrecioVenta, productoStockActual, productoStockMinimo
+            FROM producto
+            ORDER BY productoNombre
             """,
             fetch=True
         )
@@ -1612,84 +1499,47 @@ class PuntoDeVentaView(VistaBase):
             self.acc.aplicar_a_widget(self.products_grid)
             return
 
-        factor = self.acc.escala
-        ancho_grid = self.products_grid.winfo_width()
-        if ancho_grid <= 1:
-            ancho_grid = 560
-
-        # Si hay pocos productos en catálogo, usamos 2 columnas amplias para llenar mejor el espacio
-        max_cols = 2 if len(filtrados) <= 4 else 3
-        ancho_min_tarjeta = int(190 * (1 + (factor - 1) * 0.45))
-        num_cols = max(2, min(max_cols, ancho_grid // max(165, ancho_min_tarjeta)))
-        card_h = int(134 * (1 + (factor - 1) * 0.60))
-        wrap_nombre = max(130, int((ancho_grid / num_cols) - 30))
-
-        for c in range(3):
-            self.products_grid.grid_columnconfigure(c, weight=1 if c < num_cols else 0, uniform="prod_col" if c < num_cols else "")
+        factor_h = min(self.acc.escala, 1.25)
+        card_w = 182
+        card_h = int(124 * (1 + (factor_h - 1) * 0.35))
 
         row, col = 0, 0
         for p in filtrados:
             stock = int(p["productoStockActual"])
             stock_min = int(p.get("productoStockMinimo") or 0)
-            borde = "#fca5a5" if stock == 0 else ("#fcd34d" if stock <= stock_min else COLOR_BORDER)
+            borde = COLOR_DANGER_TXT if stock == 0 else (COLOR_WARN_TXT if stock <= stock_min else COLOR_CARD_BORDER)
 
             card = ctk.CTkFrame(
                 self.products_grid,
                 fg_color=COLOR_CARD,
-                border_width=1,
+                border_width=2,
                 border_color=borde,
-                corner_radius=10,
+                corner_radius=8,
+                width=card_w,
                 height=card_h,
                 cursor="hand2"
             )
-            card.grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
+            card.grid(row=row, column=col, padx=7, pady=7)
             card.grid_propagate(False)
             card.bind("<Button-1>", lambda e, prod=p: self.agregar_al_carrito(prod))
 
-            lbl_nom = ctk.CTkLabel(
-                card,
-                text=acotar_texto(p["productoNombre"], 34),
-                font=("Helvetica", 13, "bold"),
-                text_color=COLOR_PRIMARY,
-                anchor="w",
-                justify="left",
-                wraplength=wrap_nombre
-            )
-            lbl_nom.pack(anchor="w", fill="x", padx=12, pady=(10, 2))
+            lbl_nom = ctk.CTkLabel(card, text=p["productoNombre"][:18], font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY)
+            lbl_nom.pack(anchor="w", padx=12, pady=(10, 0))
             lbl_nom.bind("<Button-1>", lambda e, prod=p: self.agregar_al_carrito(prod))
 
-            prov_txt = acotar_texto(p.get("proveedorNombreEmpresa") or "General", 18)
-            cod_txt = acotar_texto(str(p["productoCodigoBarras"] or ""), 16)
-            lbl_cod = ctk.CTkLabel(
-                card,
-                text=f"Cód: {cod_txt}  •  {prov_txt}",
-                font=("Helvetica", 10),
-                text_color=COLOR_TEXT_MUTED,
-                anchor="w"
-            )
+            lbl_cod = ctk.CTkLabel(card, text=str(p["productoCodigoBarras"] or ""), font=("Helvetica", 10), text_color=COLOR_TEXT_MUTED)
             lbl_cod.pack(anchor="w", padx=12)
             lbl_cod.bind("<Button-1>", lambda e, prod=p: self.agregar_al_carrito(prod))
 
             bottom = ctk.CTkFrame(card, fg_color="transparent")
             bottom.pack(fill="x", side="bottom", padx=12, pady=10)
-            bottom.bind("<Button-1>", lambda e, prod=p: self.agregar_al_carrito(prod))
+            ctk.CTkLabel(bottom, text=f"${float(p['productoPrecioVenta']):,.2f}", font=("Helvetica", 13, "bold"), text_color=COLOR_PRIMARY).pack(side="left")
 
-            lbl_prec = ctk.CTkLabel(bottom, text=f"${float(p['productoPrecioVenta']):,.2f}", font=("Helvetica", 14, "bold"), text_color=COLOR_PRIMARY)
-            lbl_prec.pack(side="left")
-            lbl_prec.bind("<Button-1>", lambda e, prod=p: self.agregar_al_carrito(prod))
-
-            stock_bg = COLOR_DANGER_BG if stock <= 0 else (COLOR_WARN_BG if stock <= stock_min else COLOR_SUCCESS_BG)
             stock_color = COLOR_DANGER_TXT if stock <= 0 else (COLOR_WARN_TXT if stock <= stock_min else COLOR_SUCCESS_TXT)
-            pill = ctk.CTkFrame(bottom, fg_color=stock_bg, corner_radius=8)
-            pill.pack(side="right")
-            pill.bind("<Button-1>", lambda e, prod=p: self.agregar_al_carrito(prod))
-
-            lbl_stk = ctk.CTkLabel(pill, text=f"{stock:,} pz", font=("Helvetica", 11, "bold"), text_color=stock_color)
-            lbl_stk.pack(padx=8, pady=2)
-            lbl_stk.bind("<Button-1>", lambda e, prod=p: self.agregar_al_carrito(prod))
+            ctk.CTkLabel(bottom, text=f"{stock:,} pz", font=("Helvetica", 11, "bold"), text_color=stock_color).pack(side="right")
 
             col += 1
-            if col >= num_cols:
+            if col > 2:
                 col = 0
                 row += 1
 
@@ -1740,54 +1590,27 @@ class PuntoDeVentaView(VistaBase):
             w.destroy()
 
         self.total_venta = 0.0
-        if not self.carrito:
-            vacio_box = ctk.CTkFrame(self.cart_frame, fg_color=COLOR_BG_PANEL, border_width=1, border_color=COLOR_BORDER, corner_radius=8)
-            vacio_box.pack(fill="x", padx=6, pady=12)
-            ctk.CTkLabel(
-                vacio_box,
-                text="Ticket vacío\nEscanea un código de barras o selecciona un producto del catálogo.",
-                font=("Helvetica", 12),
-                text_color=COLOR_TEXT_MUTED,
-                justify="center"
-            ).pack(padx=16, pady=24)
-            self.lbl_total.configure(text="$0.00")
-            self._recalcular_feria()
-            self.acc.aplicar_a_widget(self.cart_frame)
-            return
-
         for id_p, data in self.carrito.items():
-            item_frame = ctk.CTkFrame(self.cart_frame, fg_color=COLOR_BG_PANEL, border_width=1, border_color=COLOR_BORDER, corner_radius=8)
+            item_frame = ctk.CTkFrame(self.cart_frame, fg_color=COLOR_BG_PANEL, border_width=1, border_color=COLOR_CARD_BORDER, corner_radius=8)
             item_frame.pack(fill="x", pady=4, padx=4)
 
             top_row = ctk.CTkFrame(item_frame, fg_color="transparent")
-            top_row.pack(fill="x", padx=10, pady=(7, 4))
-            top_row.grid_columnconfigure(0, weight=1)
-
-            lbl_item = ctk.CTkLabel(
-                top_row,
-                text=acotar_texto(data["nombre"], 34),
-                font=("Helvetica", 12, "bold"),
-                text_color=COLOR_PRIMARY,
-                anchor="w",
-                justify="left"
-            )
-            lbl_item.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-            vincular_wrap_dinamico(lbl_item, top_row, margen_px=46, max_wrap=320)
-
+            top_row.pack(fill="x", padx=10, pady=(8, 4))
+            ctk.CTkLabel(top_row, text=data["nombre"], font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(side="left")
             ctk.CTkButton(
                 top_row, text="✕", width=28, height=28, fg_color="transparent",
                 hover_color="#fee2e2", text_color="#ef4444", font=("Helvetica", 12, "bold"),
                 command=lambda i=id_p: self.eliminar_del_carrito(i)
-            ).grid(row=0, column=1, sticky="ne")
+            ).pack(side="right")
 
             bot_row = ctk.CTkFrame(item_frame, fg_color="transparent")
-            bot_row.pack(fill="x", padx=10, pady=(0, 7))
+            bot_row.pack(fill="x", padx=10, pady=(0, 8))
 
             ctrl_box = ctk.CTkFrame(bot_row, fg_color="transparent")
             ctrl_box.pack(side="left")
-            ctk.CTkButton(ctrl_box, text="-", width=30, height=28, fg_color="#e2e8f0", text_color=COLOR_PRIMARY, font=("Helvetica", 14, "bold"), command=lambda i=id_p: self.restar_del_carrito(i)).pack(side="left", padx=2)
+            ctk.CTkButton(ctrl_box, text="-", width=30, height=30, fg_color="#e2e8f0", text_color=COLOR_PRIMARY, font=("Helvetica", 14, "bold"), command=lambda i=id_p: self.restar_del_carrito(i)).pack(side="left", padx=2)
             ctk.CTkLabel(ctrl_box, text=f"{data['cantidad']:,}", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY, width=32).pack(side="left", padx=4)
-            ctk.CTkButton(ctrl_box, text="+", width=30, height=28, fg_color="#e2e8f0", text_color=COLOR_PRIMARY, font=("Helvetica", 14, "bold"), command=lambda p=data["obj"]: self.agregar_al_carrito(p)).pack(side="left", padx=2)
+            ctk.CTkButton(ctrl_box, text="+", width=30, height=30, fg_color="#e2e8f0", text_color=COLOR_PRIMARY, font=("Helvetica", 14, "bold"), command=lambda p=data["obj"]: self.agregar_al_carrito(p)).pack(side="left", padx=2)
 
             subtotal = round(data["cantidad"] * data["precio"], 2)
             self.total_venta = round(self.total_venta + subtotal, 2)
@@ -1924,37 +1747,36 @@ class CorteCajaView(VistaBase):
         self.balance_actual = {}
 
         main_box = ctk.CTkFrame(self, fg_color="transparent")
-        main_box.pack(fill="both", expand=True, padx=20, pady=14)
+        main_box.pack(fill="both", expand=True, padx=32, pady=24)
 
-        self.crear_encabezado_modulo(
-            main_box,
-            "Corte de Caja y Turno Diario",
-            "Cada corte corresponde exclusivamente a un día natural e integra ventas y pagos a proveedores desde caja.",
-            lambda acc_box: ctk.CTkButton(
-                acc_box, text="↻ Actualizar", width=110, height=34,
-                fg_color=COLOR_PRIMARY, font=("Helvetica", 12, "bold"), command=self.actualizar_datos
-            ).pack(side="right")
-        )
+        header = ctk.CTkFrame(main_box, fg_color="transparent")
+        header.pack(fill="x", pady=(0, 14))
+        titles = ctk.CTkFrame(header, fg_color="transparent")
+        titles.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ctk.CTkLabel(titles, text="Corte de Caja y Turno Diario", font=("Helvetica", 24, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w")
+        ctk.CTkLabel(titles, text="Cada corte corresponde exclusivamente a un día natural e integra ventas y pagos a proveedores desde caja.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED, wraplength=780, justify="left").pack(anchor="w")
 
-        self.panel_turno = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=12)
-        self.panel_turno.pack(fill="x", pady=(0, 10))
+        ctk.CTkButton(
+            header, text="↻ Actualizar", width=115, height=36,
+            fg_color=COLOR_PRIMARY, font=("Helvetica", 12, "bold"), command=self.actualizar_datos
+        ).pack(side="right")
 
-        self.panel_resumen_dia = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=12)
+        self.panel_turno = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=12)
+        self.panel_turno.pack(fill="x", pady=(0, 14))
 
-        hist_card = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=12)
+        self.panel_resumen_dia = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=12)
+
+        hist_card = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=12)
         hist_card.pack(fill="both", expand=True)
 
         hist_header = ctk.CTkFrame(hist_card, fg_color="transparent")
-        hist_header.pack(fill="x", padx=18, pady=(12, 6))
+        hist_header.pack(fill="x", padx=20, pady=(14, 8))
         ctk.CTkLabel(hist_header, text="Historial de Cortes de Caja", font=("Helvetica", 15, "bold"), text_color=COLOR_PRIMARY).pack(side="left")
         self.lbl_alcance_hist = ctk.CTkLabel(hist_header, text="", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED)
         self.lbl_alcance_hist.pack(side="right")
 
         self.hist_scroll = ctk.CTkScrollableFrame(hist_card, fg_color="transparent")
-        self.hist_scroll.pack(fill="both", expand=True, padx=12, pady=(0, 10))
-
-    def reajustar_por_zoom(self):
-        self.actualizar_datos()
+        self.hist_scroll.pack(fill="both", expand=True, padx=14, pady=(0, 12))
 
     def actualizar_datos(self):
         user = self.sesion.get_usuario_actual()
@@ -1974,7 +1796,7 @@ class CorteCajaView(VistaBase):
             self._construir_vista_cierre(es_rezagado=es_rezagado)
 
         if self.sesion.es_admin():
-            self.panel_resumen_dia.pack(fill="x", pady=(0, 10), before=self.panel_resumen_dia.master.winfo_children()[-1])
+            self.panel_resumen_dia.pack(fill="x", pady=(0, 14), before=self.panel_resumen_dia.master.winfo_children()[-1])
             self._construir_resumen_consolidado_dia()
         else:
             self.panel_resumen_dia.pack_forget()
@@ -1984,10 +1806,10 @@ class CorteCajaView(VistaBase):
 
     def _construir_vista_apertura(self):
         box = ctk.CTkFrame(self.panel_turno, fg_color="transparent")
-        box.pack(fill="x", padx=20, pady=16)
+        box.pack(fill="x", padx=24, pady=20)
 
-        badge = ctk.CTkFrame(box, fg_color=COLOR_WARN_BG, corner_radius=10)
-        badge.pack(anchor="w", pady=(0, 6))
+        badge = ctk.CTkFrame(box, fg_color=COLOR_WARN_BG, corner_radius=10, border_width=1, border_color=COLOR_WARN_TXT)
+        badge.pack(anchor="w", pady=(0, 8))
         ctk.CTkLabel(badge, text="● Sin turno abierto hoy", font=("Helvetica", 11, "bold"), text_color=COLOR_WARN_TXT).pack(padx=10, pady=3)
 
         ctk.CTkLabel(box, text="Abrir turno de caja del día", font=("Helvetica", 17, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w")
@@ -1996,13 +1818,13 @@ class CorteCajaView(VistaBase):
             text=f"Ingresa el fondo inicial en el cajón (solo números, máximo ${MAX_FONDO_CAJA:,.2f}).",
             font=("Helvetica", 12),
             text_color=COLOR_TEXT_MUTED
-        ).pack(anchor="w", pady=(2, 10))
+        ).pack(anchor="w", pady=(2, 12))
 
         form_row = ctk.CTkFrame(box, fg_color="transparent")
         form_row.pack(fill="x")
 
         ctk.CTkLabel(form_row, text="Fondo inicial ($):", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(side="left", padx=(0, 10))
-        self.entry_fondo = ctk.CTkEntry(form_row, placeholder_text="Ej. 500.00", width=190, height=38, fg_color="#f8fafc", border_color=COLOR_BORDER, font=("Helvetica", 13, "bold"))
+        self.entry_fondo = ctk.CTkEntry(form_row, placeholder_text="Ej. 500.00", width=190, height=40, fg_color="#f8fafc", border_color=COLOR_CARD_BORDER, border_width=1, font=("Helvetica", 13, "bold"))
         self.entry_fondo.pack(side="left", padx=(0, 14))
         configurar_entrada_numerica(
             self.entry_fondo,
@@ -2017,7 +1839,7 @@ class CorteCajaView(VistaBase):
             text="Iniciar Turno de Hoy",
             fg_color=COLOR_PRIMARY,
             hover_color="#0f172a",
-            height=38,
+            height=40,
             font=("Helvetica", 12, "bold"),
             command=self.abrir_caja
         ).pack(side="left")
@@ -2055,13 +1877,13 @@ class CorteCajaView(VistaBase):
         self.balance_actual = self.db.calcular_balance_corte(corte_id)
 
         box = ctk.CTkFrame(self.panel_turno, fg_color="transparent")
-        box.pack(fill="x", padx=20, pady=14)
+        box.pack(fill="x", padx=24, pady=18)
 
         top_info = ctk.CTkFrame(box, fg_color="transparent")
-        top_info.pack(fill="x", pady=(0, 10))
+        top_info.pack(fill="x", pady=(0, 12))
 
         if es_rezagado:
-            badge = ctk.CTkFrame(top_info, fg_color=COLOR_DANGER_BG, corner_radius=10)
+            badge = ctk.CTkFrame(top_info, fg_color=COLOR_DANGER_BG, corner_radius=10, border_width=1, border_color=COLOR_DANGER_TXT)
             badge.pack(side="left")
             ctk.CTkLabel(
                 badge,
@@ -2070,7 +1892,7 @@ class CorteCajaView(VistaBase):
                 text_color=COLOR_DANGER_TXT
             ).pack(padx=10, pady=3)
         else:
-            badge = ctk.CTkFrame(top_info, fg_color=COLOR_SUCCESS_BG, corner_radius=10)
+            badge = ctk.CTkFrame(top_info, fg_color=COLOR_SUCCESS_BG, corner_radius=10, border_width=1, border_color=COLOR_SUCCESS_TXT)
             badge.pack(side="left")
             ctk.CTkLabel(
                 badge,
@@ -2082,17 +1904,16 @@ class CorteCajaView(VistaBase):
         ctk.CTkLabel(
             top_info,
             text=(
-                f"Cajero: {acotar_texto(self.corte_actual['usuarioNombre'], 20)}  |  Apertura: {str(self.corte_actual['corteFechaApertura'])[:16]}  |  "
-                f"Ventas: {self.balance_actual['num_ventas']:,}  |  Pagos Prov.: {self.balance_actual['num_compras_caja']:,}"
+                f"Cajero: {self.corte_actual['usuarioNombre']}  |  Apertura: {self.corte_actual['corteFechaApertura']}  |  "
+                f"Ventas: {self.balance_actual['num_ventas']:,}  |  Pagos Prov. Caja: {self.balance_actual['num_compras_caja']:,}"
             ),
             font=("Helvetica", 11),
             text_color=COLOR_TEXT_MUTED
         ).pack(side="right")
 
         cards_row = ctk.CTkFrame(box, fg_color="transparent")
-        cards_row.pack(fill="x", pady=(0, 10))
+        cards_row.pack(fill="x", pady=(0, 14))
 
-        card_h = int(76 * (1 + (self.acc.escala - 1) * 0.50))
         metricas = [
             ("Fondo Inicial (+)", f"${self.balance_actual['fondo_inicial']:,.2f}", COLOR_PRIMARY),
             ("Ventas Efectivo (+)", f"${self.balance_actual['ventas_efectivo']:,.2f}", COLOR_SUCCESS_TXT),
@@ -2101,11 +1922,11 @@ class CorteCajaView(VistaBase):
             ("Ventas Tarjeta (Banco)", f"${self.balance_actual['ventas_tarjeta']:,.2f}", COLOR_INFO_TXT),
         ]
         for idx, (titulo, val, col) in enumerate(metricas):
-            c = ctk.CTkFrame(cards_row, fg_color=COLOR_BG_PANEL, border_width=1, border_color=COLOR_BORDER, corner_radius=8, height=card_h)
+            c = ctk.CTkFrame(cards_row, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=8, height=74)
             c.pack(side="left", fill="both", expand=True, padx=(0, 8 if idx < 4 else 0))
             c.pack_propagate(False)
-            ctk.CTkLabel(c, text=titulo, font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).pack(anchor="w", padx=10, pady=(8, 0))
-            ctk.CTkLabel(c, text=val, font=("Helvetica", 15, "bold"), text_color=col).pack(anchor="w", padx=10)
+            ctk.CTkLabel(c, text=titulo, font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).pack(anchor="w", padx=12, pady=(9, 0))
+            ctk.CTkLabel(c, text=val, font=("Helvetica", 15, "bold"), text_color=col).pack(anchor="w", padx=12)
 
         cierre_row = ctk.CTkFrame(box, fg_color="transparent")
         cierre_row.pack(fill="x")
@@ -2114,10 +1935,11 @@ class CorteCajaView(VistaBase):
         self.entry_contado = ctk.CTkEntry(
             cierre_row,
             placeholder_text=f"{self.balance_actual['efectivo_esperado']:,.2f}",
-            width=170,
-            height=38,
+            width=175,
+            height=40,
             fg_color="#f8fafc",
-            border_color=COLOR_BORDER,
+            border_color=COLOR_CARD_BORDER,
+            border_width=1,
             font=("Helvetica", 13, "bold")
         )
         self.entry_contado.pack(side="left", padx=(0, 12))
@@ -2135,7 +1957,7 @@ class CorteCajaView(VistaBase):
             font=("Helvetica", 12, "bold"),
             text_color=COLOR_TEXT_MUTED
         )
-        self.lbl_diferencia.pack(side="left", padx=(0, 14))
+        self.lbl_diferencia.pack(side="left", padx=(0, 16))
 
         ctk.CTkButton(
             cierre_row,
@@ -2143,7 +1965,7 @@ class CorteCajaView(VistaBase):
             fg_color="#991b1b",
             hover_color="#7f1d1d",
             text_color="white",
-            height=38,
+            height=40,
             font=("Helvetica", 12, "bold"),
             command=self.cerrar_caja
         ).pack(side="right")
@@ -2255,16 +2077,16 @@ class CorteCajaView(VistaBase):
         )[0]
 
         box = ctk.CTkFrame(self.panel_resumen_dia, fg_color="transparent")
-        box.pack(fill="x", padx=18, pady=10)
+        box.pack(fill="x", padx=20, pady=12)
 
         ctk.CTkLabel(
             box,
             text=f"Resumen Consolidado del Día ({datetime.now().strftime('%Y-%m-%d')}) — Vista Administrador",
             font=("Helvetica", 13, "bold"),
             text_color=COLOR_PRIMARY
-        ).pack(anchor="w", pady=(0, 4))
+        ).pack(anchor="w", pady=(0, 6))
 
-        lbl_resumen = ctk.CTkLabel(
+        ctk.CTkLabel(
             box,
             text=(
                 f"Total Vendido Hoy: ${float(ventas_hoy['v_total']):,.2f} "
@@ -2274,11 +2096,9 @@ class CorteCajaView(VistaBase):
             ),
             font=("Helvetica", 12, "bold"),
             text_color=COLOR_INFO_TXT,
-            anchor="w",
+            wraplength=920,
             justify="left"
-        )
-        lbl_resumen.pack(anchor="w", fill="x")
-        vincular_wrap_dinamico(lbl_resumen, box, margen_px=12, max_wrap=900)
+        ).pack(anchor="w")
 
     def _cargar_historial(self, user):
         for w in self.hist_scroll.winfo_children():
@@ -2286,7 +2106,7 @@ class CorteCajaView(VistaBase):
 
         es_admin = self.sesion.es_admin()
         self.lbl_alcance_hist.configure(
-            text="Mostrando todos los turnos (Administrador)" if es_admin else f"Mostrando únicamente los cortes de {acotar_texto(user['nombre'], 24)}"
+            text="Mostrando todos los turnos (Administrador)" if es_admin else f"Mostrando únicamente los cortes de {user['nombre']}"
         )
 
         if es_admin:
@@ -2313,11 +2133,9 @@ class CorteCajaView(VistaBase):
             )
 
         headers = ["Folio", "Empleado", "Apertura", "Cierre", "Fondo", "Compras Caja", "Esperado", "Contado", "Diferencia", "Estado"]
-        pesos = [1, 2, 2, 2, 1, 1, 1, 1, 2, 1]
         for col_idx, titulo in enumerate(headers):
-            self.hist_scroll.grid_columnconfigure(col_idx, weight=pesos[col_idx])
             ctk.CTkLabel(self.hist_scroll, text=titulo, font=("Helvetica", 11, "bold"), text_color=COLOR_TEXT_MUTED).grid(
-                row=0, column=col_idx, padx=6, pady=8, sticky="w"
+                row=0, column=col_idx, padx=8, pady=8, sticky="w"
             )
 
         if not cortes:
@@ -2342,7 +2160,7 @@ class CorteCajaView(VistaBase):
 
             valores = [
                 (f"#{c['corteId']}", COLOR_PRIMARY, True),
-                (acotar_texto(c["usuarioNombre"], 22), COLOR_PRIMARY, True),
+                (c["usuarioNombre"], COLOR_PRIMARY, True),
                 (str(c["corteFechaApertura"])[:16], COLOR_TEXT_MUTED, False),
                 (str(c["corteFechaCierre"])[:16] if c["corteFechaCierre"] else "Abierto", COLOR_TEXT_MUTED, False),
                 (f"${float(c['corteFondoInicial']):,.2f}", COLOR_PRIMARY, False),
@@ -2357,14 +2175,16 @@ class CorteCajaView(VistaBase):
                     text=txt,
                     font=("Helvetica", 11, "bold" if negrita else "normal"),
                     text_color=col
-                ).grid(row=row_idx, column=col_idx, padx=6, pady=6, sticky="w")
+                ).grid(row=row_idx, column=col_idx, padx=8, pady=7, sticky="w")
 
             badge = ctk.CTkFrame(
                 self.hist_scroll,
                 fg_color=COLOR_SUCCESS_BG if abierto else "#e2e8f0",
-                corner_radius=10
+                corner_radius=10,
+                border_width=1,
+                border_color=COLOR_SUCCESS_TXT if abierto else COLOR_CARD_BORDER
             )
-            badge.grid(row=row_idx, column=9, padx=6, pady=4, sticky="w")
+            badge.grid(row=row_idx, column=9, padx=8, pady=5, sticky="w")
             ctk.CTkLabel(
                 badge,
                 text="Abierto" if abierto else "Cerrado",
@@ -2384,20 +2204,22 @@ class ComprasView(VistaBase):
         self.total_compra = 0.0
 
         main_box = ctk.CTkFrame(self, fg_color="transparent")
-        main_box.pack(fill="both", expand=True, padx=20, pady=14)
+        main_box.pack(fill="both", expand=True, padx=32, pady=24)
 
-        self.crear_encabezado_modulo(
-            main_box,
-            "Compras y Recepción de Proveedores",
-            "Registra cuánto pagaste y cuántas piezas entregó el proveedor; genera ticket con fecha y actualiza inventario.",
-            lambda acc_box: ctk.CTkButton(
-                acc_box, text="↻ Actualizar", width=110, height=34,
-                fg_color=COLOR_PRIMARY, font=("Helvetica", 12, "bold"), command=self.actualizar_datos
-            ).pack(side="right")
-        )
+        header = ctk.CTkFrame(main_box, fg_color="transparent")
+        header.pack(fill="x", pady=(0, 12))
+        titles = ctk.CTkFrame(header, fg_color="transparent")
+        titles.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ctk.CTkLabel(titles, text="Compras y Recepción de Proveedores", font=("Helvetica", 24, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w")
+        ctk.CTkLabel(titles, text="Registra cuánto pagaste y cuántas piezas entregó el proveedor; genera ticket con fecha y actualiza inventario.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED, wraplength=780, justify="left").pack(anchor="w")
 
-        tabs_bar = ctk.CTkFrame(main_box, fg_color="#e9eff5", corner_radius=8, height=38)
-        tabs_bar.pack(fill="x", pady=(0, 10))
+        ctk.CTkButton(
+            header, text="↻ Actualizar", width=115, height=36,
+            fg_color=COLOR_PRIMARY, font=("Helvetica", 12, "bold"), command=self.actualizar_datos
+        ).pack(side="right")
+
+        tabs_bar = ctk.CTkFrame(main_box, fg_color="#e9eff5", corner_radius=8, height=40, border_width=1, border_color=COLOR_CARD_BORDER)
+        tabs_bar.pack(fill="x", pady=(0, 14))
         tabs_bar.pack_propagate(False)
 
         self.pestana_activa = "Nueva Compra"
@@ -2405,7 +2227,7 @@ class ComprasView(VistaBase):
         for idx, nombre in enumerate(["Nueva Compra", "Historial de Tickets de Compra"]):
             tabs_bar.grid_columnconfigure(idx, weight=1)
             b = ctk.CTkButton(
-                tabs_bar, text=nombre, corner_radius=6, height=30,
+                tabs_bar, text=nombre, corner_radius=6, height=32,
                 font=("Helvetica", 12, "bold"),
                 command=lambda n=nombre: self._cambiar_pestana(n)
             )
@@ -2420,24 +2242,23 @@ class ComprasView(VistaBase):
         self.frame_nueva.grid_columnconfigure(1, weight=2)
         self.frame_nueva.grid_rowconfigure(0, weight=1)
 
-        form_card = ctk.CTkFrame(self.frame_nueva, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=12)
-        form_card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        form_card = ctk.CTkFrame(self.frame_nueva, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=12)
+        form_card.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
 
         f_inner = ctk.CTkFrame(form_card, fg_color="transparent")
-        f_inner.pack(fill="both", expand=True, padx=18, pady=16)
+        f_inner.pack(fill="both", expand=True, padx=22, pady=20)
 
-        ctk.CTkLabel(f_inner, text="1. Datos de la Entrega del Proveedor", font=("Helvetica", 15, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 8))
+        ctk.CTkLabel(f_inner, text="1. Datos de la Entrega del Proveedor", font=("Helvetica", 15, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 10))
 
-        self.lbl_info_caja_compra = ctk.CTkLabel(f_inner, text="", font=("Helvetica", 11, "bold"), text_color=COLOR_INFO_TXT, anchor="w", justify="left")
-        self.lbl_info_caja_compra.pack(anchor="w", fill="x", pady=(0, 8))
-        vincular_wrap_dinamico(self.lbl_info_caja_compra, f_inner, margen_px=8, max_wrap=580)
+        self.lbl_info_caja_compra = ctk.CTkLabel(f_inner, text="", font=("Helvetica", 11, "bold"), text_color=COLOR_INFO_TXT, wraplength=480, justify="left")
+        self.lbl_info_caja_compra.pack(anchor="w", pady=(0, 10))
 
         row_prov = ctk.CTkFrame(f_inner, fg_color="transparent")
-        row_prov.pack(fill="x", pady=(0, 8))
+        row_prov.pack(fill="x", pady=(0, 10))
         col_p1 = ctk.CTkFrame(row_prov, fg_color="transparent")
         col_p1.pack(side="left", fill="x", expand=True, padx=(0, 8))
         ctk.CTkLabel(col_p1, text="Proveedor que entrega:", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 3))
-        self.combo_proveedor = ctk.CTkComboBox(col_p1, values=["Cargando..."], state="readonly", height=36, fg_color="#f8fafc", border_color=COLOR_BORDER, font=("Helvetica", 12))
+        self.combo_proveedor = ctk.CTkComboBox(col_p1, values=["Cargando..."], state="readonly", height=38, fg_color="#f8fafc", border_color=COLOR_CARD_BORDER, font=("Helvetica", 12))
         self.combo_proveedor.pack(fill="x")
 
         col_p2 = ctk.CTkFrame(row_prov, fg_color="transparent")
@@ -2447,41 +2268,41 @@ class ComprasView(VistaBase):
             col_p2,
             values=["Efectivo Caja", "Transferencia / Externo"],
             state="readonly",
-            height=36,
+            height=38,
             fg_color="#f8fafc",
-            border_color=COLOR_BORDER,
+            border_color=COLOR_CARD_BORDER,
             font=("Helvetica", 12)
         )
         self.combo_pago_compra.set("Efectivo Caja")
         self.combo_pago_compra.pack(fill="x")
 
-        ctk.CTkLabel(f_inner, text="Nota o folio de remisión del proveedor (opcional):", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(2, 3))
-        self.entry_notas_compra = ctk.CTkEntry(f_inner, placeholder_text="Ej. Nota #4582 repartidor matutino", height=36, fg_color="#f8fafc", border_color=COLOR_BORDER, font=("Helvetica", 12))
-        self.entry_notas_compra.pack(fill="x", pady=(0, 12))
+        ctk.CTkLabel(f_inner, text="Nota o folio de remisión del proveedor (opcional):", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(4, 3))
+        self.entry_notas_compra = ctk.CTkEntry(f_inner, placeholder_text="Ej. Nota #4582 repartidor matutino", height=38, fg_color="#f8fafc", border_color=COLOR_CARD_BORDER, border_width=1, font=("Helvetica", 12))
+        self.entry_notas_compra.pack(fill="x", pady=(0, 14))
 
-        ctk.CTkFrame(f_inner, fg_color=COLOR_BORDER, height=2).pack(fill="x", pady=(0, 12))
-        ctk.CTkLabel(f_inner, text="2. Agregar Productos Recibidos", font=("Helvetica", 15, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 8))
+        ctk.CTkFrame(f_inner, fg_color=COLOR_CARD_BORDER, height=2).pack(fill="x", pady=(0, 14))
+        ctk.CTkLabel(f_inner, text="2. Agregar Productos Recibidos", font=("Helvetica", 15, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 10))
 
         ctk.CTkLabel(f_inner, text="Selecciona el producto:", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 3))
         self.combo_producto = ctk.CTkComboBox(
             f_inner,
             values=["Cargando..."],
             state="readonly",
-            height=36,
+            height=38,
             fg_color="#f8fafc",
-            border_color=COLOR_BORDER,
+            border_color=COLOR_CARD_BORDER,
             font=("Helvetica", 12),
             command=self._al_seleccionar_producto
         )
-        self.combo_producto.pack(fill="x", pady=(0, 8))
+        self.combo_producto.pack(fill="x", pady=(0, 10))
 
         row_cant_costo = ctk.CTkFrame(f_inner, fg_color="transparent")
-        row_cant_costo.pack(fill="x", pady=(0, 12))
+        row_cant_costo.pack(fill="x", pady=(0, 14))
 
         c_cant = ctk.CTkFrame(row_cant_costo, fg_color="transparent")
         c_cant.pack(side="left", fill="x", expand=True, padx=(0, 8))
         ctk.CTkLabel(c_cant, text=f"Cantidad recibida (máx. {MAX_CANTIDAD_COMPRA:,} pz):", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 3))
-        self.entry_cant_recibida = ctk.CTkEntry(c_cant, placeholder_text="Ej. 12", height=36, fg_color="#f8fafc", border_color=COLOR_BORDER, font=("Helvetica", 13, "bold"))
+        self.entry_cant_recibida = ctk.CTkEntry(c_cant, placeholder_text="Ej. 12", height=38, fg_color="#f8fafc", border_color=COLOR_CARD_BORDER, border_width=1, font=("Helvetica", 13, "bold"))
         self.entry_cant_recibida.pack(fill="x")
         configurar_entrada_numerica(
             self.entry_cant_recibida,
@@ -2493,7 +2314,7 @@ class ComprasView(VistaBase):
         c_costo = ctk.CTkFrame(row_cant_costo, fg_color="transparent")
         c_costo.pack(side="right", fill="x", expand=True, padx=(8, 0))
         ctk.CTkLabel(c_costo, text=f"Costo unitario $ (máx. ${MAX_PRECIO_PRODUCTO:,.0f}):", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(0, 3))
-        self.entry_costo_unitario = ctk.CTkEntry(c_costo, placeholder_text="Ej. 34.00", height=36, fg_color="#f8fafc", border_color=COLOR_BORDER, font=("Helvetica", 13, "bold"))
+        self.entry_costo_unitario = ctk.CTkEntry(c_costo, placeholder_text="Ej. 34.00", height=38, fg_color="#f8fafc", border_color=COLOR_CARD_BORDER, border_width=1, font=("Helvetica", 13, "bold"))
         self.entry_costo_unitario.pack(fill="x")
         configurar_entrada_numerica(
             self.entry_costo_unitario,
@@ -2507,27 +2328,27 @@ class ComprasView(VistaBase):
             text="+ Agregar a la Orden de Compra",
             fg_color=COLOR_PRIMARY,
             hover_color="#0f172a",
-            height=40,
+            height=42,
             font=("Helvetica", 12, "bold"),
             command=self.agregar_renglon_compra
         ).pack(fill="x")
 
-        ticket_card = ctk.CTkFrame(self.frame_nueva, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=12)
+        ticket_card = ctk.CTkFrame(self.frame_nueva, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=12)
         ticket_card.grid(row=0, column=1, sticky="nsew")
 
-        ctk.CTkLabel(ticket_card, text="Detalle de Mercancía a Ingresar", font=("Helvetica", 16, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", padx=18, pady=(16, 6))
+        ctk.CTkLabel(ticket_card, text="Detalle de Mercancía a Ingresar", font=("Helvetica", 16, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", padx=20, pady=(20, 8))
 
         self.orden_scroll = ctk.CTkScrollableFrame(ticket_card, fg_color="transparent")
-        self.orden_scroll.pack(fill="both", expand=True, padx=10)
+        self.orden_scroll.pack(fill="both", expand=True, padx=12)
 
         bot_compra = ctk.CTkFrame(ticket_card, fg_color="transparent")
-        bot_compra.pack(side="bottom", fill="x", padx=18, pady=14)
-        ctk.CTkFrame(bot_compra, fg_color=COLOR_BORDER, height=2).pack(fill="x", pady=(0, 10))
+        bot_compra.pack(side="bottom", fill="x", padx=20, pady=18)
+        ctk.CTkFrame(bot_compra, fg_color=COLOR_CARD_BORDER, height=2).pack(fill="x", pady=(0, 12))
 
         tot_c_row = ctk.CTkFrame(bot_compra, fg_color="transparent")
-        tot_c_row.pack(fill="x", pady=(0, 10))
+        tot_c_row.pack(fill="x", pady=(0, 12))
         ctk.CTkLabel(tot_c_row, text="Total Pagado:", font=("Helvetica", 15, "bold"), text_color=COLOR_PRIMARY).pack(side="left")
-        self.lbl_total_compra = ctk.CTkLabel(tot_c_row, text="$0.00", font=("Helvetica", 22, "bold"), text_color=COLOR_DANGER_TXT)
+        self.lbl_total_compra = ctk.CTkLabel(tot_c_row, text="$0.00", font=("Helvetica", 20, "bold"), text_color=COLOR_DANGER_TXT)
         self.lbl_total_compra.pack(side="right")
 
         ctk.CTkButton(
@@ -2536,14 +2357,14 @@ class ComprasView(VistaBase):
             fg_color=COLOR_SUCCESS_TXT,
             hover_color="#047857",
             text_color="white",
-            height=44,
-            font=("Helvetica", 13, "bold"),
+            height=46,
+            font=("Helvetica", 12, "bold"),
             command=self.confirmar_compra
         ).pack(fill="x")
 
-        self.frame_historial = ctk.CTkFrame(self.contenedor_pestanas, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=12)
+        self.frame_historial = ctk.CTkFrame(self.contenedor_pestanas, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=12)
         self.hist_compras_scroll = ctk.CTkScrollableFrame(self.frame_historial, fg_color="transparent")
-        self.hist_compras_scroll.pack(fill="both", expand=True, padx=14, pady=12)
+        self.hist_compras_scroll.pack(fill="both", expand=True, padx=16, pady=16)
 
         self._cambiar_pestana("Nueva Compra")
 
@@ -2586,7 +2407,7 @@ class ComprasView(VistaBase):
             "SELECT proveedorId, proveedorNombreEmpresa FROM proveedor ORDER BY proveedorNombreEmpresa",
             fetch=True
         ) or []
-        self.proveedores_map = {f"{p['proveedorId']} | {acotar_texto(p['proveedorNombreEmpresa'], 34)}": p for p in proveedores}
+        self.proveedores_map = {f"{p['proveedorId']} | {p['proveedorNombreEmpresa']}": p for p in proveedores}
         if self.proveedores_map:
             self.combo_proveedor.configure(values=list(self.proveedores_map.keys()))
             if self.combo_proveedor.get() not in self.proveedores_map:
@@ -2597,7 +2418,7 @@ class ComprasView(VistaBase):
             fetch=True
         ) or []
         self.productos_map = {
-            f"{acotar_texto(p['productoNombre'], 34)} (Stock: {int(p['productoStockActual']):,}) [#{p['productoId']}]": p
+            f"{p['productoNombre']} (Stock: {int(p['productoStockActual']):,}) [#{p['productoId']}]": p
             for p in productos
         }
         if self.productos_map:
@@ -2672,15 +2493,7 @@ class ComprasView(VistaBase):
 
         self.total_compra = 0.0
         if not self.orden_compra:
-            vacio_box = ctk.CTkFrame(self.orden_scroll, fg_color=COLOR_BG_PANEL, border_width=1, border_color=COLOR_BORDER, corner_radius=8)
-            vacio_box.pack(fill="x", padx=4, pady=12)
-            ctk.CTkLabel(
-                vacio_box,
-                text="Orden de compra vacía\nSelecciona un producto y agrega las piezas recibidas.",
-                font=("Helvetica", 12),
-                text_color=COLOR_TEXT_MUTED,
-                justify="center"
-            ).pack(padx=14, pady=22)
+            ctk.CTkLabel(self.orden_scroll, text="Agrega productos recibidos del proveedor.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).pack(pady=24)
             self.lbl_total_compra.configure(text="$0.00")
             self.acc.aplicar_a_widget(self.orden_scroll)
             return
@@ -2689,32 +2502,20 @@ class ComprasView(VistaBase):
             sub = round(item["cantidad"] * item["costo"], 2)
             self.total_compra = round(self.total_compra + sub, 2)
 
-            row = ctk.CTkFrame(self.orden_scroll, fg_color=COLOR_BG_PANEL, border_width=1, border_color=COLOR_BORDER, corner_radius=8)
+            row = ctk.CTkFrame(self.orden_scroll, fg_color=COLOR_BG_PANEL, border_width=1, border_color=COLOR_CARD_BORDER, corner_radius=8)
             row.pack(fill="x", pady=4)
 
             top = ctk.CTkFrame(row, fg_color="transparent")
-            top.pack(fill="x", padx=10, pady=(7, 2))
-            top.grid_columnconfigure(0, weight=1)
-
-            lbl_nom = ctk.CTkLabel(
-                top,
-                text=acotar_texto(item["nombre"], 34),
-                font=("Helvetica", 12, "bold"),
-                text_color=COLOR_PRIMARY,
-                anchor="w",
-                justify="left"
-            )
-            lbl_nom.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-            vincular_wrap_dinamico(lbl_nom, top, margen_px=46, max_wrap=320)
-
+            top.pack(fill="x", padx=10, pady=(8, 2))
+            ctk.CTkLabel(top, text=item["nombre"], font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(side="left")
             ctk.CTkButton(
                 top, text="✕", width=28, height=28, fg_color="transparent",
                 hover_color="#fee2e2", text_color="#ef4444", font=("Helvetica", 12, "bold"),
                 command=lambda i=id_p: self._eliminar_renglon_compra(i)
-            ).grid(row=0, column=1, sticky="ne")
+            ).pack(side="right")
 
             bot = ctk.CTkFrame(row, fg_color="transparent")
-            bot.pack(fill="x", padx=10, pady=(0, 7))
+            bot.pack(fill="x", padx=10, pady=(0, 8))
             ctk.CTkLabel(bot, text=f"{item['cantidad']:,} pz × ${item['costo']:,.2f} c/u", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).pack(side="left")
             ctk.CTkLabel(bot, text=f"${sub:,.2f}", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(side="right")
 
@@ -2830,11 +2631,9 @@ class ComprasView(VistaBase):
         ) or []
 
         headers = ["Folio", "Fecha y Hora", "Proveedor", "Recibió", "Método Pago", "Total Pagado", "Comprobante"]
-        pesos = [1, 2, 3, 2, 2, 2, 1]
         for col_idx, titulo in enumerate(headers):
-            self.hist_compras_scroll.grid_columnconfigure(col_idx, weight=pesos[col_idx])
             ctk.CTkLabel(self.hist_compras_scroll, text=titulo, font=("Helvetica", 11, "bold"), text_color=COLOR_TEXT_MUTED).grid(
-                row=0, column=col_idx, padx=8, pady=8, sticky="w"
+                row=0, column=col_idx, padx=10, pady=8, sticky="w"
             )
 
         if not compras:
@@ -2845,19 +2644,19 @@ class ComprasView(VistaBase):
             return
 
         for r_idx, c in enumerate(compras, start=1):
-            ctk.CTkLabel(self.hist_compras_scroll, text=f"#C-{c['compraId']:05d}", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=0, padx=8, pady=7, sticky="w")
-            ctk.CTkLabel(self.hist_compras_scroll, text=str(c["compraFecha"])[:19], font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=1, padx=8, sticky="w")
-            ctk.CTkLabel(self.hist_compras_scroll, text=acotar_texto(c["proveedorNombreEmpresa"], 28), font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=2, padx=8, sticky="w")
-            ctk.CTkLabel(self.hist_compras_scroll, text=acotar_texto(c["usuarioNombre"], 22), font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=3, padx=8, sticky="w")
-            ctk.CTkLabel(self.hist_compras_scroll, text=c["compraMetodoPago"], font=("Helvetica", 11, "bold"), text_color=COLOR_DANGER_TXT if c["compraMetodoPago"] == "Efectivo Caja" else COLOR_INFO_TXT).grid(row=r_idx, column=4, padx=8, sticky="w")
-            ctk.CTkLabel(self.hist_compras_scroll, text=f"${float(c['compraTotal']):,.2f}", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=5, padx=8, sticky="w")
+            ctk.CTkLabel(self.hist_compras_scroll, text=f"#C-{c['compraId']:05d}", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=0, padx=10, pady=7, sticky="w")
+            ctk.CTkLabel(self.hist_compras_scroll, text=str(c["compraFecha"])[:19], font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=1, padx=10, sticky="w")
+            ctk.CTkLabel(self.hist_compras_scroll, text=c["proveedorNombreEmpresa"], font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=2, padx=10, sticky="w")
+            ctk.CTkLabel(self.hist_compras_scroll, text=c["usuarioNombre"], font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=3, padx=10, sticky="w")
+            ctk.CTkLabel(self.hist_compras_scroll, text=c["compraMetodoPago"], font=("Helvetica", 11, "bold"), text_color=COLOR_DANGER_TXT if c["compraMetodoPago"] == "Efectivo Caja" else COLOR_INFO_TXT).grid(row=r_idx, column=4, padx=10, sticky="w")
+            ctk.CTkLabel(self.hist_compras_scroll, text=f"${float(c['compraTotal']):,.2f}", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=5, padx=10, sticky="w")
 
             ctk.CTkButton(
                 self.hist_compras_scroll, text="Ver Ticket", width=90, height=30,
-                fg_color="transparent", border_width=1, border_color=COLOR_BORDER, text_color=COLOR_PRIMARY,
+                fg_color="transparent", border_width=1, border_color=COLOR_CARD_BORDER, text_color=COLOR_PRIMARY,
                 font=("Helvetica", 11, "bold"),
                 command=lambda comp=c: self._reabrir_ticket_compra(comp)
-            ).grid(row=r_idx, column=6, padx=8, sticky="w")
+            ).grid(row=r_idx, column=6, padx=10, sticky="w")
 
         self.acc.aplicar_a_widget(self.hist_compras_scroll)
 
@@ -2911,54 +2710,91 @@ class ComprasView(VistaBase):
 
 
 # ============================================================================
-# VISTA 5: ProductosView (Catálogo sin Edición Manual de Stock — Solo Admin)
+# VISTA 5: ProductosView (Catálogo Adaptado al Zoom con Métricas Sin Cortar)
 # ============================================================================
 class ProductosView(VistaBase):
     def construir_interfaz(self):
-        main_box = ctk.CTkFrame(self, fg_color="transparent")
-        main_box.pack(fill="both", expand=True, padx=20, pady=14)
+        self.main_box = ctk.CTkFrame(self, fg_color="transparent")
+        self.main_box.pack(fill="both", expand=True, padx=32, pady=22)
 
-        def _botones(acc_box):
-            ctk.CTkButton(
-                acc_box, text="↻ Actualizar", fg_color=COLOR_PRIMARY, text_color="white",
-                corner_radius=6, height=36, width=110, font=("Helvetica", 12, "bold"),
-                command=self.refrescar_vistas_relacionadas
-            ).pack(side="left", padx=(0, 8))
-            self.btn_agregar_prod = ctk.CTkButton(
-                acc_box, text="Agregar producto +", fg_color=COLOR_PRIMARY, text_color="white",
-                corner_radius=6, height=36, font=("Helvetica", 12, "bold"),
-                command=self.modal_agregar_producto
-            )
-            self.btn_agregar_prod.pack(side="left")
+        header_frame = ctk.CTkFrame(self.main_box, fg_color="transparent")
+        header_frame.pack(fill="x", pady=(0, 10))
+        ctk.CTkLabel(header_frame, text="Catálogo de Productos", font=("Helvetica", 24, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w")
+        ctk.CTkLabel(
+            header_frame,
+            text="Administra códigos, precios y stock mínimo. Las entradas de mercancía se registran en Compras.",
+            font=("Helvetica", 12),
+            text_color=COLOR_TEXT_MUTED,
+            wraplength=780,
+            justify="left"
+        ).pack(anchor="w")
 
-        self.crear_encabezado_modulo(
-            main_box,
-            "Catálogo de Productos",
-            "Administra códigos, precios y stock mínimo. Las entradas de mercancía se registran en Compras.",
-            _botones
+        self.action_bar = ctk.CTkFrame(self.main_box, fg_color="transparent")
+        self.action_bar.pack(fill="x", pady=(0, 14))
+        self.btn_agregar_prod = ctk.CTkButton(
+            self.action_bar, text="Agregar producto +", fg_color=COLOR_PRIMARY, text_color="white",
+            corner_radius=6, height=38, font=("Helvetica", 12, "bold"),
+            command=self.modal_agregar_producto
         )
+        self.btn_agregar_prod.pack(side="right")
 
-        self.metrics_frame = ctk.CTkFrame(main_box, fg_color="transparent")
-        self.metrics_frame.pack(fill="x", pady=(0, 12))
-        table_container = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=10)
-        table_container.pack(fill="both", expand=True)
-        self.table_frame = ctk.CTkScrollableFrame(table_container, fg_color="transparent")
-        self.table_frame.pack(fill="both", expand=True, padx=8, pady=6)
+        ctk.CTkButton(
+            self.action_bar, text="↻ Actualizar", fg_color=COLOR_PRIMARY, text_color="white",
+            corner_radius=6, height=38, font=("Helvetica", 12, "bold"),
+            command=self.refrescar_vistas_relacionadas
+        ).pack(side="right", padx=8)
 
-    def reajustar_por_zoom(self):
-        self.actualizar_datos()
+        self.metrics_frame = ctk.CTkFrame(self.main_box, fg_color="transparent")
+        self.metrics_frame.pack(fill="x", pady=(0, 16))
+
+        self.table_container = ctk.CTkFrame(
+            self.main_box,
+            fg_color=COLOR_CARD,
+            border_width=2,
+            border_color=COLOR_CARD_BORDER,
+            corner_radius=10
+        )
+        self.table_container.pack(fill="both", expand=True)
+
+        self.table_frame = ctk.CTkScrollableFrame(self.table_container, fg_color="transparent")
+        self.table_frame.pack(fill="both", expand=True, padx=6, pady=6)
+
+    def _ajustar_layout_por_escala(self):
+        """Ajusta márgenes y alto de contenedor sin apretar en exceso ni recortar textos."""
+        escala = self.acc.escala
+        compacto = escala >= 1.15
+        muy_compacto = escala >= 1.30
+
+        padx_main = 22 if muy_compacto else (26 if compacto else 32)
+        pady_main = 16 if muy_compacto else (18 if compacto else 22)
+        self.main_box.pack_configure(padx=padx_main, pady=pady_main)
+
+        if muy_compacto:
+            self.table_container.configure(height=300)
+        elif compacto:
+            self.table_container.configure(height=360)
+        else:
+            self.table_container.configure(height=440)
 
     def actualizar_datos(self):
+        self._ajustar_layout_por_escala()
+        escala = self.acc.escala
+        compacto = escala >= 1.15
+        muy_compacto = escala >= 1.30
+
+        # Espaciados equilibrados: ni pegados ni desbordados
+        padx_celda = 8 if muy_compacto else (10 if compacto else 13)
+        pady_fila = 7 if muy_compacto else (8 if compacto else 10)
+
         es_admin = self.sesion.es_admin()
         if es_admin:
-            self.btn_agregar_prod.pack(side="left")
+            self.btn_agregar_prod.pack(side="right")
         else:
             self.btn_agregar_prod.pack_forget()
 
         for widget in self.metrics_frame.winfo_children():
             widget.destroy()
 
-        card_h = int(76 * (1 + (self.acc.escala - 1) * 0.50))
         stats = self.db.ejecutar_consulta(
             """
             SELECT
@@ -2975,22 +2811,33 @@ class ProductosView(VistaBase):
                 ("Con existencias", f"{int(stats[0]['en_stock'] or 0):,}", COLOR_SUCCESS_TXT),
                 ("Stock mínimo / agotados", f"{int(stats[0]['alerta_stock'] or 0):,}", COLOR_WARN_TXT)
             ]
+            # Altura amplia para que el número tenga espacio limpio arriba y abajo sin tocar bordes
+            alto_card = 94 if muy_compacto else (86 if compacto else 78)
             for idx, (label, valor, color_val) in enumerate(datos_metricas):
-                card = ctk.CTkFrame(self.metrics_frame, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=8, height=card_h)
+                card = ctk.CTkFrame(
+                    self.metrics_frame,
+                    fg_color=COLOR_CARD,
+                    border_width=2,
+                    border_color=COLOR_CARD_BORDER,
+                    corner_radius=8,
+                    height=alto_card
+                )
                 card.pack(side="left", padx=(0, 10 if idx < 2 else 0), expand=True, fill="both")
                 card.pack_propagate(False)
-                ctk.CTkLabel(card, text=label, font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).pack(anchor="w", padx=14, pady=(8, 0))
-                ctk.CTkLabel(card, text=valor, font=("Helvetica", 18, "bold"), text_color=color_val).pack(anchor="w", padx=14)
+
+                inner_card = ctk.CTkFrame(card, fg_color="transparent")
+                inner_card.pack(fill="both", expand=True, padx=16, pady=(10, 12))
+
+                ctk.CTkLabel(inner_card, text=label, font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).pack(anchor="w")
+                ctk.CTkLabel(inner_card, text=valor, font=("Helvetica", 18, "bold"), text_color=color_val).pack(anchor="w", pady=(4, 0))
 
         for widget in self.table_frame.winfo_children():
             widget.destroy()
 
-        headers = ["Producto", "Código", "Últ. Costo", "Precio Venta", "Inventario", "Mínimo", "Estado", "Acciones"]
-        pesos = [4, 2, 1, 1, 1, 1, 1, 2]
+        headers = ["Producto", "Código", "Últ. Costo", "Precio Venta", "Stock", "Mínimo", "Estado", "Acciones"]
         for idx, titulo in enumerate(headers):
-            self.table_frame.grid_columnconfigure(idx, weight=pesos[idx])
             ctk.CTkLabel(self.table_frame, text=titulo, font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(
-                row=0, column=idx, padx=8, pady=10, sticky="w"
+                row=0, column=idx, padx=padx_celda, pady=10, sticky="w"
             )
 
         productos = self.db.ejecutar_consulta("SELECT * FROM producto ORDER BY productoNombre", fetch=True) or []
@@ -3001,25 +2848,35 @@ class ProductosView(VistaBase):
             self.acc.aplicar_a_widget(self)
             return
 
+        max_len_nombre = 18 if muy_compacto else (22 if compacto else 28)
+        w_btn_edit = 58 if muy_compacto else (62 if compacto else 66)
+        w_btn_del = 64 if muy_compacto else (68 if compacto else 74)
+
         for i, producto in enumerate(productos, start=1):
             stock = int(producto["productoStockActual"])
             stock_min = int(producto.get("productoStockMinimo") or 0)
             costo_txt = f"${float(producto['productoPrecioCompra']):,.2f}" if producto.get("productoPrecioCompra") is not None else "—"
+            nombre_corto = str(producto["productoNombre"])[:max_len_nombre]
+            codigo_corto = str(producto["productoCodigoBarras"] or "")[:14]
 
-            ctk.CTkLabel(
-                self.table_frame,
-                text=acotar_texto(producto["productoNombre"], 34),
-                font=("Helvetica", 12, "bold"),
-                text_color=COLOR_PRIMARY,
-                anchor="w",
-                justify="left",
-                wraplength=230
-            ).grid(row=i, column=0, padx=8, pady=9, sticky="w")
-            ctk.CTkLabel(self.table_frame, text=acotar_texto(str(producto["productoCodigoBarras"] or ""), 20), font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=i, column=1, padx=8, sticky="w")
-            ctk.CTkLabel(self.table_frame, text=costo_txt, font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=i, column=2, padx=8, sticky="w")
-            ctk.CTkLabel(self.table_frame, text=f"${float(producto['productoPrecioVenta']):,.2f}", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=i, column=3, padx=8, sticky="w")
-            ctk.CTkLabel(self.table_frame, text=f"{stock:,} pz", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=i, column=4, padx=8, sticky="w")
-            ctk.CTkLabel(self.table_frame, text=f"{stock_min:,} pz", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=i, column=5, padx=8, sticky="w")
+            ctk.CTkLabel(self.table_frame, text=nombre_corto, font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(
+                row=i, column=0, padx=padx_celda, pady=pady_fila, sticky="w"
+            )
+            ctk.CTkLabel(self.table_frame, text=codigo_corto, font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(
+                row=i, column=1, padx=padx_celda, pady=pady_fila, sticky="w"
+            )
+            ctk.CTkLabel(self.table_frame, text=costo_txt, font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(
+                row=i, column=2, padx=padx_celda, pady=pady_fila, sticky="w"
+            )
+            ctk.CTkLabel(self.table_frame, text=f"${float(producto['productoPrecioVenta']):,.2f}", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(
+                row=i, column=3, padx=padx_celda, pady=pady_fila, sticky="w"
+            )
+            ctk.CTkLabel(self.table_frame, text=f"{stock:,} pz", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(
+                row=i, column=4, padx=padx_celda, pady=pady_fila, sticky="w"
+            )
+            ctk.CTkLabel(self.table_frame, text=f"{stock_min:,} pz", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(
+                row=i, column=5, padx=padx_celda, pady=pady_fila, sticky="w"
+            )
 
             if stock <= 0:
                 bg, fg, txt = COLOR_DANGER_BG, COLOR_DANGER_TXT, "Agotado"
@@ -3028,21 +2885,21 @@ class ProductosView(VistaBase):
             else:
                 bg, fg, txt = COLOR_SUCCESS_BG, COLOR_SUCCESS_TXT, "En stock"
 
-            estado_frame = ctk.CTkFrame(self.table_frame, fg_color=bg, corner_radius=12)
-            estado_frame.grid(row=i, column=6, padx=8, sticky="w")
-            ctk.CTkLabel(estado_frame, text=txt, font=("Helvetica", 11, "bold"), text_color=fg).pack(padx=10, pady=2)
+            estado_frame = ctk.CTkFrame(self.table_frame, fg_color=bg, corner_radius=12, border_width=1, border_color=fg)
+            estado_frame.grid(row=i, column=6, padx=padx_celda, pady=pady_fila, sticky="w")
+            ctk.CTkLabel(estado_frame, text=txt, font=("Helvetica", 11, "bold"), text_color=fg).pack(padx=9, pady=2)
 
             if es_admin:
                 acciones = ctk.CTkFrame(self.table_frame, fg_color="transparent")
-                acciones.grid(row=i, column=7, padx=6, sticky="w")
+                acciones.grid(row=i, column=7, padx=padx_celda, pady=pady_fila, sticky="w")
                 ctk.CTkButton(
-                    acciones, text="Editar", width=65, height=30,
-                    fg_color="transparent", border_width=1, border_color=COLOR_BORDER, text_color=COLOR_PRIMARY,
+                    acciones, text="Editar", width=w_btn_edit, height=29,
+                    fg_color="transparent", border_width=1, border_color=COLOR_CARD_BORDER, text_color=COLOR_PRIMARY,
                     font=("Helvetica", 11, "bold"),
                     command=lambda p=producto: self.modal_editar_producto(p)
                 ).pack(side="left", padx=3)
                 ctk.CTkButton(
-                    acciones, text="Eliminar", width=72, height=30,
+                    acciones, text="Eliminar", width=w_btn_del, height=29,
                     fg_color=COLOR_DANGER_BG, hover_color="#fecaca", text_color=COLOR_DANGER_TXT,
                     font=("Helvetica", 11, "bold"),
                     command=lambda p=producto: self.eliminar_producto(p)
@@ -3073,14 +2930,14 @@ class ProductosView(VistaBase):
             messagebox.showerror("Falta un proveedor", "Registra al menos un proveedor antes de agregar productos.")
             return
 
-        factor_ventana = min(self.acc.escala, 1.25)
+        factor_ventana = min(self.acc.escala, 1.20)
         modal = ctk.CTkToplevel(self)
         modal.title("Editar producto" if es_edicion else "Nuevo producto")
         modal.geometry(f"{int(480 * factor_ventana)}x{int(630 * factor_ventana)}")
         modal.grab_set()
 
         inner = ctk.CTkScrollableFrame(modal, fg_color="transparent")
-        inner.pack(padx=24, pady=18, fill="both", expand=True)
+        inner.pack(padx=25, pady=20, fill="both", expand=True)
         entradas = {}
 
         valores_iniciales = {
@@ -3101,7 +2958,7 @@ class ProductosView(VistaBase):
 
         for key, titulo, cfg in campos_config:
             ctk.CTkLabel(inner, text=titulo, font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(9, 2))
-            entrada = ctk.CTkEntry(inner, height=38, font=("Helvetica", 12))
+            entrada = ctk.CTkEntry(inner, height=38, font=("Helvetica", 12), border_width=1, border_color=COLOR_CARD_BORDER)
             entrada.pack(fill="x", pady=(0, 4))
 
             if cfg["tipo"] == "codigo":
@@ -3117,7 +2974,7 @@ class ProductosView(VistaBase):
             entradas[key] = entrada
 
         stock_actual_val = int(producto.get("productoStockActual") or 0) if es_edicion else 0
-        nota_stock = ctk.CTkFrame(inner, fg_color=COLOR_INFO_BG, corner_radius=8)
+        nota_stock = ctk.CTkFrame(inner, fg_color=COLOR_INFO_BG, corner_radius=8, border_width=1, border_color=COLOR_INFO_TXT)
         nota_stock.pack(fill="x", pady=(10, 4))
         ctk.CTkLabel(
             nota_stock,
@@ -3127,9 +2984,9 @@ class ProductosView(VistaBase):
             justify="left"
         ).pack(anchor="w", padx=12, pady=8)
 
-        mapa_proveedores = {f"{p['proveedorId']} | {acotar_texto(p['proveedorNombreEmpresa'], 34)}": p["proveedorId"] for p in proveedores}
+        mapa_proveedores = {f"{p['proveedorId']} | {p['proveedorNombreEmpresa']}": p["proveedorId"] for p in proveedores}
         ctk.CTkLabel(inner, text="Proveedor principal", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(9, 2))
-        combo_proveedor = ctk.CTkComboBox(inner, values=list(mapa_proveedores.keys()), state="readonly", height=38, font=("Helvetica", 12))
+        combo_proveedor = ctk.CTkComboBox(inner, values=list(mapa_proveedores.keys()), state="readonly", height=38, font=("Helvetica", 12), border_color=COLOR_CARD_BORDER)
         combo_proveedor.pack(fill="x", pady=(0, 4))
 
         if es_edicion:
@@ -3200,7 +3057,7 @@ class ProductosView(VistaBase):
         ctk.CTkButton(
             inner, text="Guardar cambios" if es_edicion else "Guardar producto",
             fg_color=COLOR_PRIMARY, height=42, font=("Helvetica", 12, "bold"), command=guardar
-        ).pack(pady=16, fill="x")
+        ).pack(pady=18, fill="x")
 
         self.acc.aplicar_a_widget(modal)
 
@@ -3226,34 +3083,43 @@ class ProductosView(VistaBase):
 
 
 # ============================================================================
-# VISTA 6: ProveedoresView (Gestión de Proveedores — Solo Administrador)
+# VISTA 6: ProveedoresView (Tabla Acotada al Contenido de Proveedores)
 # ============================================================================
 class ProveedoresView(VistaBase):
     def construir_interfaz(self):
         main_box = ctk.CTkFrame(self, fg_color="transparent")
-        main_box.pack(fill="both", expand=True, padx=20, pady=14)
+        main_box.pack(fill="both", expand=True, padx=36, pady=24)
 
-        def _botones(actions):
-            ctk.CTkButton(
-                actions, text="↻ Actualizar", fg_color=COLOR_PRIMARY,
-                corner_radius=6, height=36, width=110, font=("Helvetica", 12, "bold"), command=self.refrescar_vistas_relacionadas
-            ).pack(side="left", padx=(0, 8))
-            ctk.CTkButton(
-                actions, text="Agregar proveedor +", fg_color=COLOR_PRIMARY,
-                corner_radius=6, height=36, font=("Helvetica", 12, "bold"), command=self.modal_agregar
-            ).pack(side="left")
+        header_frame = ctk.CTkFrame(main_box, fg_color="transparent")
+        header_frame.pack(fill="x", pady=(0, 14))
+        titles = ctk.CTkFrame(header_frame, fg_color="transparent")
+        titles.pack(side="left")
+        ctk.CTkLabel(titles, text="Proveedores", font=("Helvetica", 24, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w")
+        ctk.CTkLabel(titles, text="Administra empresas y teléfonos de contacto de proveedores.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).pack(anchor="w")
 
-        self.crear_encabezado_modulo(
+        actions = ctk.CTkFrame(header_frame, fg_color="transparent")
+        actions.pack(side="right")
+        ctk.CTkButton(
+            actions, text="Agregar proveedor +", fg_color=COLOR_PRIMARY,
+            corner_radius=6, height=38, font=("Helvetica", 12, "bold"), command=self.modal_agregar
+        ).pack(side="left", padx=(8, 0))
+        ctk.CTkButton(
+            actions, text="↻ Actualizar", fg_color=COLOR_PRIMARY,
+            corner_radius=6, height=38, font=("Helvetica", 12, "bold"), command=self.refrescar_vistas_relacionadas
+        ).pack(side="left", padx=8)
+
+        # Limita el cuadro de proveedores a una tabla compacta en vez de ocupar toda la pantalla vacía
+        self.table_container = ctk.CTkFrame(
             main_box,
-            "Proveedores",
-            "Administra empresas y teléfonos de contacto de proveedores.",
-            _botones
+            fg_color=COLOR_CARD,
+            border_width=2,
+            border_color=COLOR_CARD_BORDER,
+            corner_radius=10
         )
+        self.table_container.pack(fill="x", pady=(12, 0))
 
-        table_container = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=10)
-        table_container.pack(fill="both", expand=True)
-        self.table_frame = ctk.CTkScrollableFrame(table_container, fg_color="transparent")
-        self.table_frame.pack(fill="both", expand=True, padx=8, pady=6)
+        self.table_frame = ctk.CTkScrollableFrame(self.table_container, fg_color="transparent", height=250)
+        self.table_frame.pack(fill="both", expand=True, padx=8, pady=8)
 
     def actualizar_datos(self):
         proveedores = self.db.ejecutar_consulta(
@@ -3262,38 +3128,35 @@ class ProveedoresView(VistaBase):
         for widget in self.table_frame.winfo_children():
             widget.destroy()
 
+        # Ajustar alto de la tabla al número de proveedores (con tope máximo para scroll)
+        num_filas = max(1, len(proveedores))
+        alto_tabla = min(380, max(130, 52 + num_filas * 46))
+        self.table_frame.configure(height=alto_tabla)
+
         headers = ["Empresa", "Teléfono", "Acciones"]
-        pesos = [4, 2, 2]
         for idx, titulo in enumerate(headers):
-            self.table_frame.grid_columnconfigure(idx, weight=pesos[idx])
             ctk.CTkLabel(self.table_frame, text=titulo, font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(
-                row=0, column=idx, padx=14, pady=12, sticky="w"
+                row=0, column=idx, padx=20, pady=10, sticky="w"
             )
 
         if not proveedores:
             ctk.CTkLabel(self.table_frame, text="No hay proveedores registrados.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(
-                row=1, column=0, columnspan=3, pady=20
+                row=1, column=0, columnspan=3, pady=18
             )
             self.acc.aplicar_a_widget(self)
             return
 
         es_admin = self.sesion.es_admin()
         for i, proveedor in enumerate(proveedores, start=1):
-            ctk.CTkLabel(
-                self.table_frame,
-                text=acotar_texto(proveedor["proveedorNombreEmpresa"], 42),
-                font=("Helvetica", 13, "bold"),
-                text_color=COLOR_PRIMARY,
-                anchor="w"
-            ).grid(row=i, column=0, padx=14, pady=9, sticky="w")
-            ctk.CTkLabel(self.table_frame, text=proveedor.get("proveedorTelefono") or "—", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=i, column=1, padx=14, sticky="w")
+            ctk.CTkLabel(self.table_frame, text=proveedor["proveedorNombreEmpresa"], font=("Helvetica", 13, "bold"), text_color=COLOR_PRIMARY).grid(row=i, column=0, padx=20, pady=8, sticky="w")
+            ctk.CTkLabel(self.table_frame, text=proveedor.get("proveedorTelefono") or "—", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=i, column=1, padx=20, sticky="w")
 
             if es_admin:
                 acciones = ctk.CTkFrame(self.table_frame, fg_color="transparent")
-                acciones.grid(row=i, column=2, padx=10, sticky="w")
+                acciones.grid(row=i, column=2, padx=15, sticky="w")
                 ctk.CTkButton(
                     acciones, text="Editar", width=68, height=30,
-                    fg_color="transparent", border_width=1, border_color=COLOR_BORDER, text_color=COLOR_PRIMARY,
+                    fg_color="transparent", border_width=1, border_color=COLOR_CARD_BORDER, text_color=COLOR_PRIMARY,
                     font=("Helvetica", 11, "bold"),
                     command=lambda p=proveedor: self.modal_editar(p)
                 ).pack(side="left", padx=3)
@@ -3320,23 +3183,23 @@ class ProveedoresView(VistaBase):
 
     def _abrir_formulario_proveedor(self, proveedor=None):
         es_edicion = proveedor is not None
-        factor_ventana = min(self.acc.escala, 1.25)
+        factor_ventana = min(self.acc.escala, 1.20)
         modal = ctk.CTkToplevel(self)
         modal.title("Editar proveedor" if es_edicion else "Nuevo proveedor")
         modal.geometry(f"{int(410 * factor_ventana)}x{int(340 * factor_ventana)}")
         modal.grab_set()
 
         inner = ctk.CTkFrame(modal, fg_color="transparent")
-        inner.pack(padx=26, pady=18, fill="both", expand=True)
+        inner.pack(padx=30, pady=20, fill="both", expand=True)
 
         ctk.CTkLabel(inner, text="Nombre de la Empresa", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(10, 2))
-        ent_empresa = ctk.CTkEntry(inner, height=38, font=("Helvetica", 12))
+        ent_empresa = ctk.CTkEntry(inner, height=38, font=("Helvetica", 12), border_width=1, border_color=COLOR_CARD_BORDER)
         ent_empresa.pack(fill="x", pady=(0, 5))
         if es_edicion and proveedor.get("proveedorNombreEmpresa"):
             ent_empresa.insert(0, str(proveedor["proveedorNombreEmpresa"]))
 
         ctk.CTkLabel(inner, text="Teléfono (solo números)", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(10, 2))
-        ent_telefono = ctk.CTkEntry(inner, height=38, font=("Helvetica", 12))
+        ent_telefono = ctk.CTkEntry(inner, height=38, font=("Helvetica", 12), border_width=1, border_color=COLOR_CARD_BORDER)
         ent_telefono.pack(fill="x", pady=(0, 5))
         configurar_entrada_numerica(
             ent_telefono,
@@ -3380,7 +3243,7 @@ class ProveedoresView(VistaBase):
         ctk.CTkButton(
             inner, text="Guardar cambios" if es_edicion else "Guardar proveedor",
             fg_color=COLOR_PRIMARY, height=42, font=("Helvetica", 12, "bold"), command=guardar
-        ).pack(pady=20, fill="x")
+        ).pack(pady=22, fill="x")
 
         self.acc.aplicar_a_widget(modal)
 
@@ -3408,20 +3271,22 @@ class HistorialMovimientoInventarioView(VistaBase):
     """Permite auditar todos los tickets de venta emitidos y el Movimiento Inventario."""
     def construir_interfaz(self):
         main_box = ctk.CTkFrame(self, fg_color="transparent")
-        main_box.pack(fill="both", expand=True, padx=20, pady=14)
+        main_box.pack(fill="both", expand=True, padx=32, pady=24)
 
-        self.crear_encabezado_modulo(
-            main_box,
-            "Historial de Ventas y Movimiento Inventario",
-            "Consulta tickets históricos (pago recibido y feria) y movimientos de entrada/salida de inventario.",
-            lambda acc_box: ctk.CTkButton(
-                acc_box, text="↻ Actualizar", width=110, height=34,
-                fg_color=COLOR_PRIMARY, font=("Helvetica", 12, "bold"), command=self.actualizar_datos
-            ).pack(side="right")
-        )
+        header = ctk.CTkFrame(main_box, fg_color="transparent")
+        header.pack(fill="x", pady=(0, 12))
+        titles = ctk.CTkFrame(header, fg_color="transparent")
+        titles.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ctk.CTkLabel(titles, text="Historial de Ventas y Movimiento Inventario", font=("Helvetica", 24, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w")
+        ctk.CTkLabel(titles, text="Consulta tickets históricos (pago recibido y feria) y movimientos de entrada/salida de inventario.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED, wraplength=780, justify="left").pack(anchor="w")
 
-        tabs_bar = ctk.CTkFrame(main_box, fg_color="#e9eff5", corner_radius=8, height=38)
-        tabs_bar.pack(fill="x", pady=(0, 10))
+        ctk.CTkButton(
+            header, text="↻ Actualizar", width=115, height=36,
+            fg_color=COLOR_PRIMARY, font=("Helvetica", 12, "bold"), command=self.actualizar_datos
+        ).pack(side="right")
+
+        tabs_bar = ctk.CTkFrame(main_box, fg_color="#e9eff5", corner_radius=8, height=40, border_width=1, border_color=COLOR_CARD_BORDER)
+        tabs_bar.pack(fill="x", pady=(0, 14))
         tabs_bar.pack_propagate(False)
 
         self.pestana = "Tickets de Venta"
@@ -3429,17 +3294,17 @@ class HistorialMovimientoInventarioView(VistaBase):
         for idx, nombre in enumerate(["Tickets de Venta", "Movimiento Inventario"]):
             tabs_bar.grid_columnconfigure(idx, weight=1)
             b = ctk.CTkButton(
-                tabs_bar, text=nombre, corner_radius=6, height=30,
+                tabs_bar, text=nombre, corner_radius=6, height=32,
                 font=("Helvetica", 12, "bold"),
                 command=lambda n=nombre: self._seleccionar_tab(n)
             )
             b.grid(row=0, column=idx, padx=4, pady=4, sticky="nsew")
             self.tab_btns[nombre] = b
 
-        card = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=12)
+        card = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=12)
         card.pack(fill="both", expand=True)
         self.scroll = ctk.CTkScrollableFrame(card, fg_color="transparent")
-        self.scroll.pack(fill="both", expand=True, padx=12, pady=10)
+        self.scroll.pack(fill="both", expand=True, padx=14, pady=14)
 
         self._seleccionar_tab("Tickets de Venta")
 
@@ -3473,30 +3338,28 @@ class HistorialMovimientoInventarioView(VistaBase):
         ) or []
 
         headers = ["Folio", "Fecha y Hora", "Cajero", "Método", "Total", "Pagó Con", "Cambio", "Ticket"]
-        pesos = [1, 2, 2, 1, 1, 1, 1, 1]
         for c_idx, h in enumerate(headers):
-            self.scroll.grid_columnconfigure(c_idx, weight=pesos[c_idx])
-            ctk.CTkLabel(self.scroll, text=h, font=("Helvetica", 11, "bold"), text_color=COLOR_TEXT_MUTED).grid(row=0, column=c_idx, padx=8, pady=8, sticky="w")
+            ctk.CTkLabel(self.scroll, text=h, font=("Helvetica", 11, "bold"), text_color=COLOR_TEXT_MUTED).grid(row=0, column=c_idx, padx=10, pady=8, sticky="w")
 
         if not ventas:
             ctk.CTkLabel(self.scroll, text="Aún no hay ventas registradas.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=1, column=0, columnspan=8, pady=24)
             return
 
         for r_idx, v in enumerate(ventas, start=1):
-            ctk.CTkLabel(self.scroll, text=f"#V-{v['ventaId']:05d}", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=0, padx=8, pady=7, sticky="w")
-            ctk.CTkLabel(self.scroll, text=str(v["ventaFecha"])[:19], font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=1, padx=8, sticky="w")
-            ctk.CTkLabel(self.scroll, text=acotar_texto(v["usuarioNombre"], 22), font=("Helvetica", 11, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=2, padx=8, sticky="w")
-            ctk.CTkLabel(self.scroll, text=v["ventaMetodoPago"], font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=3, padx=8, sticky="w")
-            ctk.CTkLabel(self.scroll, text=f"${float(v['ventaTotal']):,.2f}", font=("Helvetica", 12, "bold"), text_color=COLOR_SUCCESS_TXT).grid(row=r_idx, column=4, padx=8, sticky="w")
-            ctk.CTkLabel(self.scroll, text=f"${float(v['ventaMontoRecibido']):,.2f}", font=("Helvetica", 11), text_color=COLOR_PRIMARY).grid(row=r_idx, column=5, padx=8, sticky="w")
-            ctk.CTkLabel(self.scroll, text=f"${float(v['ventaCambio']):,.2f}", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=6, padx=8, sticky="w")
+            ctk.CTkLabel(self.scroll, text=f"#V-{v['ventaId']:05d}", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=0, padx=10, pady=7, sticky="w")
+            ctk.CTkLabel(self.scroll, text=str(v["ventaFecha"])[:19], font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=1, padx=10, sticky="w")
+            ctk.CTkLabel(self.scroll, text=v["usuarioNombre"], font=("Helvetica", 11, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=2, padx=10, sticky="w")
+            ctk.CTkLabel(self.scroll, text=v["ventaMetodoPago"], font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=3, padx=10, sticky="w")
+            ctk.CTkLabel(self.scroll, text=f"${float(v['ventaTotal']):,.2f}", font=("Helvetica", 12, "bold"), text_color=COLOR_SUCCESS_TXT).grid(row=r_idx, column=4, padx=10, sticky="w")
+            ctk.CTkLabel(self.scroll, text=f"${float(v['ventaMontoRecibido']):,.2f}", font=("Helvetica", 11), text_color=COLOR_PRIMARY).grid(row=r_idx, column=5, padx=10, sticky="w")
+            ctk.CTkLabel(self.scroll, text=f"${float(v['ventaCambio']):,.2f}", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=6, padx=10, sticky="w")
 
             ctk.CTkButton(
                 self.scroll, text="Ver Ticket", width=90, height=30,
-                fg_color="transparent", border_width=1, border_color=COLOR_BORDER, text_color=COLOR_PRIMARY,
+                fg_color="transparent", border_width=1, border_color=COLOR_CARD_BORDER, text_color=COLOR_PRIMARY,
                 font=("Helvetica", 11, "bold"),
                 command=lambda venta=v: self._reabrir_ticket_venta(venta)
-            ).grid(row=r_idx, column=7, padx=8, sticky="w")
+            ).grid(row=r_idx, column=7, padx=10, sticky="w")
 
     def _reabrir_ticket_venta(self, venta: dict):
         detalles = self.db.ejecutar_consulta(
@@ -3557,10 +3420,8 @@ class HistorialMovimientoInventarioView(VistaBase):
         ) or []
 
         headers = ["ID", "Fecha y Hora", "Producto", "Tipo", "Cantidad", "Responsable", "Referencia"]
-        pesos = [1, 2, 3, 1, 1, 2, 2]
         for c_idx, h in enumerate(headers):
-            self.scroll.grid_columnconfigure(c_idx, weight=pesos[c_idx])
-            ctk.CTkLabel(self.scroll, text=h, font=("Helvetica", 11, "bold"), text_color=COLOR_TEXT_MUTED).grid(row=0, column=c_idx, padx=8, pady=8, sticky="w")
+            ctk.CTkLabel(self.scroll, text=h, font=("Helvetica", 11, "bold"), text_color=COLOR_TEXT_MUTED).grid(row=0, column=c_idx, padx=10, pady=8, sticky="w")
 
         if not movs:
             ctk.CTkLabel(self.scroll, text="Sin movimientos de inventario registrados.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=1, column=0, columnspan=7, pady=24)
@@ -3568,18 +3429,18 @@ class HistorialMovimientoInventarioView(VistaBase):
 
         for r_idx, m in enumerate(movs, start=1):
             es_entrada = (m["movimientoInventarioTipo"] == "ENTRADA")
-            ctk.CTkLabel(self.scroll, text=f"#{m['movimientoInventarioId']}", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=0, padx=8, pady=6, sticky="w")
-            ctk.CTkLabel(self.scroll, text=str(m["movimientoInventarioFecha"])[:19], font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=1, padx=8, sticky="w")
-            ctk.CTkLabel(self.scroll, text=acotar_texto(m["productoNombre"], 32), font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=2, padx=8, sticky="w")
+            ctk.CTkLabel(self.scroll, text=f"#{m['movimientoInventarioId']}", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=0, padx=10, pady=6, sticky="w")
+            ctk.CTkLabel(self.scroll, text=str(m["movimientoInventarioFecha"])[:19], font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=1, padx=10, sticky="w")
+            ctk.CTkLabel(self.scroll, text=m["productoNombre"], font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=2, padx=10, sticky="w")
 
-            badge = ctk.CTkFrame(self.scroll, fg_color=COLOR_SUCCESS_BG if es_entrada else COLOR_WARN_BG, corner_radius=10)
-            badge.grid(row=r_idx, column=3, padx=8, sticky="w")
+            badge = ctk.CTkFrame(self.scroll, fg_color=COLOR_SUCCESS_BG if es_entrada else COLOR_WARN_BG, corner_radius=10, border_width=1, border_color=COLOR_SUCCESS_TXT if es_entrada else COLOR_WARN_TXT)
+            badge.grid(row=r_idx, column=3, padx=10, sticky="w")
             ctk.CTkLabel(badge, text=m["movimientoInventarioTipo"], font=("Helvetica", 10, "bold"), text_color=COLOR_SUCCESS_TXT if es_entrada else COLOR_WARN_TXT).pack(padx=8, pady=2)
 
             signo = "+" if es_entrada else "-"
-            ctk.CTkLabel(self.scroll, text=f"{signo}{int(m['movimientoInventarioCantidad']):,} pz", font=("Helvetica", 12, "bold"), text_color=COLOR_SUCCESS_TXT if es_entrada else COLOR_DANGER_TXT).grid(row=r_idx, column=4, padx=8, sticky="w")
-            ctk.CTkLabel(self.scroll, text=acotar_texto(m["usuarioNombre"] or "Sistema", 22), font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=5, padx=8, sticky="w")
-            ctk.CTkLabel(self.scroll, text=acotar_texto(m["movimientoInventarioReferencia"] or "—", 24), font=("Helvetica", 11, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=6, padx=8, sticky="w")
+            ctk.CTkLabel(self.scroll, text=f"{signo}{int(m['movimientoInventarioCantidad']):,} pz", font=("Helvetica", 12, "bold"), text_color=COLOR_SUCCESS_TXT if es_entrada else COLOR_DANGER_TXT).grid(row=r_idx, column=4, padx=10, sticky="w")
+            ctk.CTkLabel(self.scroll, text=m["usuarioNombre"] or "Sistema", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).grid(row=r_idx, column=5, padx=10, sticky="w")
+            ctk.CTkLabel(self.scroll, text=m["movimientoInventarioReferencia"] or "—", font=("Helvetica", 11, "bold"), text_color=COLOR_PRIMARY).grid(row=r_idx, column=6, padx=10, sticky="w")
 
 
 # ============================================================================
@@ -3592,27 +3453,29 @@ class EmpleadosView(VistaBase):
         self.empleados_cache = []
 
         main_box = ctk.CTkFrame(self, fg_color="transparent")
-        main_box.pack(fill="both", expand=True, padx=20, pady=14)
+        main_box.pack(fill="both", expand=True, padx=36, pady=24)
 
-        def _botones(actions):
-            ctk.CTkButton(actions, text="↻ Actualizar", fg_color=COLOR_PRIMARY, corner_radius=8, height=36, width=110, font=("Helvetica", 12, "bold"), command=self.actualizar_datos).pack(side="left", padx=(0, 8))
-            ctk.CTkButton(actions, text="+ Agregar empleado", fg_color=COLOR_PRIMARY, hover_color="#0f172a", text_color="white", corner_radius=8, height=36, font=("Helvetica", 12, "bold"), command=self.modal_agregar_empleado).pack(side="left")
+        header_frame = ctk.CTkFrame(main_box, fg_color="transparent")
+        header_frame.pack(fill="x", pady=(0, 14))
 
-        self.crear_encabezado_modulo(
-            main_box,
-            "Gestión de Personal y Turnos",
-            "Administra cuentas de acceso, roles (Administrador / Cajero) y estado del equipo.",
-            _botones
-        )
+        titles = ctk.CTkFrame(header_frame, fg_color="transparent")
+        titles.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ctk.CTkLabel(titles, text="Gestión de Personal y Turnos", font=("Helvetica", 24, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w")
+        ctk.CTkLabel(titles, text="Administra cuentas de acceso, roles (Administrador / Cajero) y estado del equipo.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED, wraplength=680, justify="left").pack(anchor="w")
 
-        tabs_bar = ctk.CTkFrame(main_box, fg_color="#e9eff5", corner_radius=8, height=38)
-        tabs_bar.pack(fill="x", pady=(0, 10))
+        actions = ctk.CTkFrame(header_frame, fg_color="transparent")
+        actions.pack(side="right", anchor="n")
+        ctk.CTkButton(actions, text="↻ Actualizar", fg_color=COLOR_PRIMARY, corner_radius=8, height=38, font=("Helvetica", 12, "bold"), command=self.actualizar_datos).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(actions, text="+ Agregar empleado", fg_color=COLOR_PRIMARY, hover_color="#0f172a", text_color="white", corner_radius=8, height=38, font=("Helvetica", 12, "bold"), command=self.modal_agregar_empleado).pack(side="left")
+
+        tabs_bar = ctk.CTkFrame(main_box, fg_color="#e9eff5", corner_radius=8, height=40, border_width=1, border_color=COLOR_CARD_BORDER)
+        tabs_bar.pack(fill="x", pady=(0, 14))
         tabs_bar.pack_propagate(False)
 
         for idx, nombre_tab in enumerate(["Empleados", "Turnos hoy"]):
             tabs_bar.grid_columnconfigure(idx, weight=1)
             btn = ctk.CTkButton(
-                tabs_bar, text=nombre_tab, corner_radius=6, height=30,
+                tabs_bar, text=nombre_tab, corner_radius=6, height=32,
                 font=("Helvetica", 12, "bold"),
                 command=lambda t=nombre_tab: self._seleccionar_pestana(t)
             )
@@ -3620,38 +3483,35 @@ class EmpleadosView(VistaBase):
             self.pestana_botones[nombre_tab] = btn
 
         self.metrics_row = ctk.CTkFrame(main_box, fg_color="transparent")
-        self.metrics_row.pack(fill="x", pady=(0, 10))
+        self.metrics_row.pack(fill="x", pady=(0, 14))
 
-        table_card = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=12)
+        table_card = ctk.CTkFrame(main_box, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=12)
         table_card.pack(fill="both", expand=True)
 
         filter_row = ctk.CTkFrame(table_card, fg_color="transparent")
-        filter_row.pack(fill="x", padx=16, pady=(12, 8))
+        filter_row.pack(fill="x", padx=18, pady=(14, 10))
 
-        self.entrada_buscar = ctk.CTkEntry(filter_row, placeholder_text="Buscar por nombre, correo, rol o turno...", height=36, fg_color="#ffffff", border_color=COLOR_BORDER, font=("Helvetica", 12))
-        self.entrada_buscar.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self.entrada_buscar = ctk.CTkEntry(filter_row, placeholder_text="Buscar por nombre, correo, rol o turno...", height=38, fg_color="#ffffff", border_color=COLOR_CARD_BORDER, border_width=1, font=("Helvetica", 12))
+        self.entrada_buscar.pack(side="left", fill="x", expand=True, padx=(0, 12))
         self.entrada_buscar.bind("<KeyRelease>", lambda e: self._renderizar_contenido())
 
         self.combo_filtro_estado = ctk.CTkComboBox(
-            filter_row, values=["Todos", "Activos", "Inactivos"], state="readonly", width=150, height=36,
-            fg_color="#ffffff", border_color=COLOR_BORDER, font=("Helvetica", 12),
+            filter_row, values=["Todos", "Activos", "Inactivos"], state="readonly", width=150, height=38,
+            fg_color="#ffffff", border_color=COLOR_CARD_BORDER, font=("Helvetica", 12),
             command=lambda _: self._renderizar_contenido()
         )
         self.combo_filtro_estado.set("Todos")
         self.combo_filtro_estado.pack(side="right")
 
         self.filas_scroll = ctk.CTkScrollableFrame(table_card, fg_color="transparent")
-        self.filas_scroll.pack(fill="both", expand=True, padx=14, pady=(4, 6))
+        self.filas_scroll.pack(fill="both", expand=True, padx=18, pady=(4, 8))
 
         footer_row = ctk.CTkFrame(table_card, fg_color="transparent")
-        footer_row.pack(fill="x", padx=16, pady=(4, 10))
+        footer_row.pack(fill="x", padx=18, pady=(4, 12))
         self.lbl_conteo_footer = ctk.CTkLabel(footer_row, text="", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED)
         self.lbl_conteo_footer.pack(side="left")
 
         self._seleccionar_pestana("Empleados")
-
-    def reajustar_por_zoom(self):
-        self.actualizar_datos()
 
     def _seleccionar_pestana(self, nombre_tab):
         self.pestana_activa = nombre_tab
@@ -3680,7 +3540,6 @@ class EmpleadosView(VistaBase):
         for w in self.metrics_row.winfo_children():
             w.destroy()
 
-        card_h = int(76 * (1 + (self.acc.escala - 1) * 0.50))
         total_emp = len(usuarios)
         activos = sum(1 for u in usuarios if int(u["usuarioActivo"]) == 1)
         en_turno = sum(1 for u in usuarios if u.get("corte_abierto") is not None)
@@ -3691,11 +3550,11 @@ class EmpleadosView(VistaBase):
             ("En turno (caja abierta)", f"{en_turno:,}", COLOR_WARN_TXT if en_turno == 0 else COLOR_SUCCESS_TXT),
         ]
         for idx, (titulo, val, col) in enumerate(tarjetas):
-            card = ctk.CTkFrame(self.metrics_row, fg_color=COLOR_CARD, border_width=1, border_color=COLOR_BORDER, corner_radius=10, height=card_h)
-            card.pack(side="left", fill="both", expand=True, padx=(0, 10 if idx < 2 else 0))
+            card = ctk.CTkFrame(self.metrics_row, fg_color=COLOR_CARD, border_width=2, border_color=COLOR_CARD_BORDER, corner_radius=10, height=74)
+            card.pack(side="left", fill="both", expand=True, padx=(0, 12 if idx < 2 else 0))
             card.pack_propagate(False)
-            ctk.CTkLabel(card, text=titulo, font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).pack(anchor="w", padx=14, pady=(8, 0))
-            ctk.CTkLabel(card, text=val, font=("Helvetica", 19, "bold"), text_color=col).pack(anchor="w", padx=14)
+            ctk.CTkLabel(card, text=titulo, font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).pack(anchor="w", padx=16, pady=(9, 0))
+            ctk.CTkLabel(card, text=val, font=("Helvetica", 19, "bold"), text_color=col).pack(anchor="w", padx=16)
 
         self._renderizar_contenido()
         self.acc.aplicar_a_widget(self)
@@ -3725,10 +3584,8 @@ class EmpleadosView(VistaBase):
             filtrados.append(u)
 
         headers = ["Empleado", "Correo", "Rol", "Turno", "Estado", "Acciones"]
-        pesos = [3, 3, 2, 2, 2, 2]
         for col_idx, titulo in enumerate(headers):
-            self.filas_scroll.grid_columnconfigure(col_idx, weight=pesos[col_idx])
-            ctk.CTkLabel(self.filas_scroll, text=titulo, font=("Helvetica", 11, "bold"), text_color=COLOR_TEXT_MUTED).grid(row=0, column=col_idx, padx=10, pady=10, sticky="w")
+            ctk.CTkLabel(self.filas_scroll, text=titulo, font=("Helvetica", 11, "bold"), text_color=COLOR_TEXT_MUTED).grid(row=0, column=col_idx, padx=12, pady=10, sticky="w")
 
         if not filtrados:
             ctk.CTkLabel(self.filas_scroll, text="No se encontraron empleados.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=1, column=0, columnspan=6, pady=24)
@@ -3743,10 +3600,10 @@ class EmpleadosView(VistaBase):
             activo = int(emp["usuarioActivo"]) == 1
             en_caja = emp.get("corte_abierto") is not None
 
-            ctk.CTkLabel(self.filas_scroll, text=f"{acotar_texto(emp['usuarioNombre'], 26)} (#{emp['usuarioId']})", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=row_idx, column=0, padx=10, pady=8, sticky="w")
-            ctk.CTkLabel(self.filas_scroll, text=acotar_texto(emp["usuarioCorreo"], 30), font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=row_idx, column=1, padx=10, sticky="w")
-            ctk.CTkLabel(self.filas_scroll, text=emp["usuarioRol"], font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=row_idx, column=2, padx=10, sticky="w")
-            ctk.CTkLabel(self.filas_scroll, text=emp["usuarioTurno"] or "Sin asignar", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=row_idx, column=3, padx=10, sticky="w")
+            ctk.CTkLabel(self.filas_scroll, text=f"{emp['usuarioNombre']} (#{emp['usuarioId']})", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=row_idx, column=0, padx=12, pady=9, sticky="w")
+            ctk.CTkLabel(self.filas_scroll, text=emp["usuarioCorreo"], font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=row_idx, column=1, padx=12, sticky="w")
+            ctk.CTkLabel(self.filas_scroll, text=emp["usuarioRol"], font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=row_idx, column=2, padx=12, sticky="w")
+            ctk.CTkLabel(self.filas_scroll, text=emp["usuarioTurno"] or "Sin asignar", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=row_idx, column=3, padx=12, sticky="w")
 
             if activo and en_caja:
                 bg, fg, txt = COLOR_SUCCESS_BG, COLOR_SUCCESS_TXT, "• En turno (Caja)"
@@ -3755,16 +3612,16 @@ class EmpleadosView(VistaBase):
             else:
                 bg, fg, txt = COLOR_DANGER_BG, COLOR_DANGER_TXT, "• Inactivo"
 
-            badge = ctk.CTkFrame(self.filas_scroll, fg_color=bg, corner_radius=12)
-            badge.grid(row=row_idx, column=4, padx=10, sticky="w")
+            badge = ctk.CTkFrame(self.filas_scroll, fg_color=bg, corner_radius=12, border_width=1, border_color=fg)
+            badge.grid(row=row_idx, column=4, padx=12, sticky="w")
             ctk.CTkLabel(badge, text=txt, font=("Helvetica", 11, "bold"), text_color=fg).pack(padx=10, pady=2)
 
             acciones = ctk.CTkFrame(self.filas_scroll, fg_color="transparent")
-            acciones.grid(row=row_idx, column=5, padx=8, sticky="w")
+            acciones.grid(row=row_idx, column=5, padx=10, sticky="w")
 
             ctk.CTkButton(
                 acciones, text="Editar", width=65, height=30,
-                fg_color="transparent", border_width=1, border_color=COLOR_BORDER, text_color=COLOR_PRIMARY,
+                fg_color="transparent", border_width=1, border_color=COLOR_CARD_BORDER, text_color=COLOR_PRIMARY,
                 font=("Helvetica", 11, "bold"),
                 command=lambda e=emp: self.modal_editar_empleado(e)
             ).pack(side="left", padx=3)
@@ -3799,10 +3656,8 @@ class EmpleadosView(VistaBase):
         ) or []
 
         headers = ["Empleado", "Rol / Turno", "Entrada (Apertura)", "Salida (Cierre)", "Estado"]
-        pesos = [3, 2, 2, 2, 2]
         for col_idx, titulo in enumerate(headers):
-            self.filas_scroll.grid_columnconfigure(col_idx, weight=pesos[col_idx])
-            ctk.CTkLabel(self.filas_scroll, text=titulo, font=("Helvetica", 11, "bold"), text_color=COLOR_TEXT_MUTED).grid(row=0, column=col_idx, padx=12, pady=10, sticky="w")
+            ctk.CTkLabel(self.filas_scroll, text=titulo, font=("Helvetica", 11, "bold"), text_color=COLOR_TEXT_MUTED).grid(row=0, column=col_idx, padx=14, pady=10, sticky="w")
 
         if not cortes_hoy:
             ctk.CTkLabel(self.filas_scroll, text="No hay aperturas de caja registradas el día de hoy.", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=1, column=0, columnspan=5, pady=24)
@@ -3814,13 +3669,13 @@ class EmpleadosView(VistaBase):
             entrada = str(c["corteFechaApertura"])[11:16]
             salida = str(c["corteFechaCierre"])[11:16] if c["corteFechaCierre"] else "—"
 
-            ctk.CTkLabel(self.filas_scroll, text=acotar_texto(c["usuarioNombre"], 28), font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=row_idx, column=0, padx=12, pady=8, sticky="w")
-            ctk.CTkLabel(self.filas_scroll, text=f"{c['usuarioRol']} • {c['usuarioTurno'] or 'N/A'}", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=row_idx, column=1, padx=12, sticky="w")
-            ctk.CTkLabel(self.filas_scroll, text=entrada, font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=row_idx, column=2, padx=12, sticky="w")
-            ctk.CTkLabel(self.filas_scroll, text=salida, font=("Helvetica", 12), text_color=COLOR_PRIMARY if salida != "—" else COLOR_TEXT_MUTED).grid(row=row_idx, column=3, padx=12, sticky="w")
+            ctk.CTkLabel(self.filas_scroll, text=c["usuarioNombre"], font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=row_idx, column=0, padx=14, pady=9, sticky="w")
+            ctk.CTkLabel(self.filas_scroll, text=f"{c['usuarioRol']} • {c['usuarioTurno'] or 'N/A'}", font=("Helvetica", 12), text_color=COLOR_TEXT_MUTED).grid(row=row_idx, column=1, padx=14, sticky="w")
+            ctk.CTkLabel(self.filas_scroll, text=entrada, font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).grid(row=row_idx, column=2, padx=14, sticky="w")
+            ctk.CTkLabel(self.filas_scroll, text=salida, font=("Helvetica", 12), text_color=COLOR_PRIMARY if salida != "—" else COLOR_TEXT_MUTED).grid(row=row_idx, column=3, padx=14, sticky="w")
 
-            badge = ctk.CTkFrame(self.filas_scroll, fg_color=COLOR_SUCCESS_BG if en_curso else "#e2e8f0", corner_radius=12)
-            badge.grid(row=row_idx, column=4, padx=12, sticky="w")
+            badge = ctk.CTkFrame(self.filas_scroll, fg_color=COLOR_SUCCESS_BG if en_curso else "#e2e8f0", corner_radius=12, border_width=1, border_color=COLOR_SUCCESS_TXT if en_curso else COLOR_CARD_BORDER)
+            badge.grid(row=row_idx, column=4, padx=14, sticky="w")
             ctk.CTkLabel(badge, text="• En turno" if en_curso else "• Finalizado", font=("Helvetica", 11, "bold"), text_color=COLOR_SUCCESS_TXT if en_curso else COLOR_PRIMARY).pack(padx=10, pady=2)
 
         self.lbl_conteo_footer.configure(text=f"Mostrando {len(cortes_hoy)} registros de turno hoy")
@@ -3839,14 +3694,14 @@ class EmpleadosView(VistaBase):
 
     def _abrir_formulario_empleado(self, empleado=None):
         es_edicion = empleado is not None
-        factor_ventana = min(self.acc.escala, 1.25)
+        factor_ventana = min(self.acc.escala, 1.20)
         modal = ctk.CTkToplevel(self)
         modal.title("Editar empleado" if es_edicion else "Nuevo empleado")
         modal.geometry(f"{int(440 * factor_ventana)}x{int(560 * factor_ventana)}")
         modal.grab_set()
 
         inner = ctk.CTkScrollableFrame(modal, fg_color="transparent")
-        inner.pack(fill="both", expand=True, padx=24, pady=18)
+        inner.pack(fill="both", expand=True, padx=26, pady=20)
 
         ctk.CTkLabel(
             inner,
@@ -3856,29 +3711,29 @@ class EmpleadosView(VistaBase):
         ).pack(anchor="w", pady=(0, 12))
 
         ctk.CTkLabel(inner, text="Nombre completo", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(6, 2))
-        ent_nombre = ctk.CTkEntry(inner, placeholder_text="Ej. Carlos Pérez", height=38, font=("Helvetica", 12))
+        ent_nombre = ctk.CTkEntry(inner, placeholder_text="Ej. Carlos Pérez", height=38, font=("Helvetica", 12), border_width=1, border_color=COLOR_CARD_BORDER)
         ent_nombre.pack(fill="x")
         if es_edicion:
             ent_nombre.insert(0, empleado["usuarioNombre"])
 
         ctk.CTkLabel(inner, text="Correo electrónico (acceso)", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(10, 2))
-        ent_correo = ctk.CTkEntry(inner, placeholder_text="Ej. cajero1@abarrotes.com", height=38, font=("Helvetica", 12))
+        ent_correo = ctk.CTkEntry(inner, placeholder_text="Ej. cajero1@abarrotes.com", height=38, font=("Helvetica", 12), border_width=1, border_color=COLOR_CARD_BORDER)
         ent_correo.pack(fill="x")
         if es_edicion:
             ent_correo.insert(0, empleado["usuarioCorreo"])
 
         lbl_pass = "Nueva contraseña (dejar vacío para conservar actual)" if es_edicion else "Contraseña"
         ctk.CTkLabel(inner, text=lbl_pass, font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(10, 2))
-        ent_pass = ctk.CTkEntry(inner, placeholder_text="********", show="*", height=38, font=("Helvetica", 12))
+        ent_pass = ctk.CTkEntry(inner, placeholder_text="********", show="*", height=38, font=("Helvetica", 12), border_width=1, border_color=COLOR_CARD_BORDER)
         ent_pass.pack(fill="x")
 
         ctk.CTkLabel(inner, text="Rol en el sistema", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(10, 2))
-        combo_rol = ctk.CTkComboBox(inner, values=["Cajero", "Administrador", "Almacen"], state="readonly", height=38, font=("Helvetica", 12))
+        combo_rol = ctk.CTkComboBox(inner, values=["Cajero", "Administrador", "Almacen"], state="readonly", height=38, font=("Helvetica", 12), border_color=COLOR_CARD_BORDER)
         combo_rol.pack(fill="x")
         combo_rol.set(empleado["usuarioRol"] if es_edicion else "Cajero")
 
         ctk.CTkLabel(inner, text="Turno asignado", font=("Helvetica", 12, "bold"), text_color=COLOR_PRIMARY).pack(anchor="w", pady=(10, 2))
-        combo_turno = ctk.CTkComboBox(inner, values=["Matutino", "Vespertino", "Nocturno"], state="readonly", height=38, font=("Helvetica", 12))
+        combo_turno = ctk.CTkComboBox(inner, values=["Matutino", "Vespertino", "Nocturno"], state="readonly", height=38, font=("Helvetica", 12), border_color=COLOR_CARD_BORDER)
         combo_turno.pack(fill="x")
         combo_turno.set(empleado["usuarioTurno"] if (es_edicion and empleado["usuarioTurno"]) else "Matutino")
 
@@ -3945,7 +3800,7 @@ class EmpleadosView(VistaBase):
             inner, text="Guardar cambios" if es_edicion else "Guardar empleado",
             fg_color=COLOR_PRIMARY, hover_color="#0f172a", height=42,
             font=("Helvetica", 12, "bold"), command=guardar
-        ).pack(fill="x", pady=(20, 0))
+        ).pack(fill="x", pady=(22, 0))
 
         self.acc.aplicar_a_widget(modal)
 
@@ -3969,12 +3824,9 @@ class EmpleadosView(VistaBase):
 
 
 # ============================================================================
-# CLASE 5: MainDashboardView (Menú Lateral Fijo al 130% y Controlador de Vistas)
+# CLASE 5: MainDashboardView (Controlador de Navegación y Accesibilidad)
 # ============================================================================
 class MainDashboardView(VistaBase):
-    ANCHO_SIDEBAR_FIJO = 300
-    ESCALA_MENU_FIJA = AccesibilidadManager.ESCALA_MENU_FIJA  # 1.30 (130% fijo)
-
     PERMISOS_POR_ROL = {
         "Administrador": [
             "Punto de venta",
@@ -3996,22 +3848,13 @@ class MainDashboardView(VistaBase):
     }
 
     def construir_interfaz(self):
-        self.vista_activa_nombre = "Punto de venta"
-        self.grid_columnconfigure(0, weight=0, minsize=self.ANCHO_SIDEBAR_FIJO)
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        # Menú lateral bloqueado a 300px y zoom fijo de 130% (no se mueve con A+ / A-)
-        self.sidebar = ctk.CTkFrame(
-            self,
-            fg_color=COLOR_SIDEBAR,
-            width=self.ANCHO_SIDEBAR_FIJO,
-            corner_radius=0
-        )
+        # Panel lateral estático: siempre 255px de ancho
+        self.sidebar = ctk.CTkFrame(self, fg_color=COLOR_SIDEBAR, width=255, corner_radius=0, border_width=1, border_color=COLOR_CARD_BORDER)
         self.sidebar.grid(row=0, column=0, sticky="nsew")
         self.sidebar.grid_propagate(False)
-        self.sidebar.pack_propagate(False)
-        self.sidebar._ignorar_escalado_dinamico = True
 
         self.content_area = ctk.CTkFrame(self, fg_color=COLOR_BG_PANEL, corner_radius=0)
         self.content_area.grid(row=0, column=1, sticky="nsew")
@@ -4032,58 +3875,38 @@ class MainDashboardView(VistaBase):
 
         self.nav_buttons = {}
         self.setup_sidebar()
-        self.acc.aplicar_a_widget(self.sidebar, factor_forzado=self.ESCALA_MENU_FIJA)
 
     def setup_sidebar(self):
         title_box = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        title_box.pack(fill="x", pady=(18, 10), padx=18)
-        ctk.CTkLabel(
-            title_box,
-            text="Abarrotes Lupita",
-            font=("Helvetica", 16, "bold"),
-            text_color=COLOR_PRIMARY,
-            anchor="w"
-        ).pack(side="left")
-        ctk.CTkFrame(self.sidebar, fg_color="#475569", height=2).pack(fill="x", pady=(0, 8))
+        title_box.pack(fill="x", pady=(22, 12), padx=20)
+        ctk.CTkLabel(title_box, text="Abarrotes Lupita", font=("Helvetica", 18, "bold"), text_color=COLOR_PRIMARY).pack(side="left")
+        ctk.CTkFrame(self.sidebar, fg_color=COLOR_CARD_BORDER, height=2).pack(fill="x", pady=(0, 10))
 
         self.menu_container = ctk.CTkFrame(self.sidebar, fg_color="transparent")
         self.menu_container.pack(fill="x")
 
         self.btn_actualizar_todo = ctk.CTkButton(
             self.sidebar, text="↻ Actualizar todo", fg_color=COLOR_PRIMARY,
-            text_color="white", hover_color="#0f172a", height=34,
-            font=("Helvetica", 11, "bold"),
+            text_color="white", hover_color="#0f172a", height=38,
+            font=("Helvetica", 12, "bold"),
             command=self.actualizar_catalogos
         )
-        self.btn_actualizar_todo.pack(fill="x", padx=16, pady=(12, 8))
+        self.btn_actualizar_todo.pack(fill="x", padx=15, pady=(12, 8))
 
-        acc_card = ctk.CTkFrame(self.sidebar, fg_color="#dce4f2", corner_radius=8)
-        acc_card.pack(fill="x", padx=16, pady=(4, 8))
+        acc_card = ctk.CTkFrame(self.sidebar, fg_color="#dce4f2", corner_radius=8, border_width=1, border_color=COLOR_CARD_BORDER)
+        acc_card.pack(fill="x", padx=15, pady=(4, 8))
         barra_acc = crear_barra_accesibilidad(acc_card, fg_color="transparent")
-        barra_acc.pack(pady=3)
+        barra_acc.pack(pady=4)
 
         self.footer = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        self.footer.pack(side="bottom", fill="x", padx=18, pady=16)
-        ctk.CTkLabel(self.footer, text="Sesión activa", font=("Helvetica", 10), text_color=COLOR_TEXT_MUTED).pack(anchor="w")
+        self.footer.pack(side="bottom", fill="x", padx=20, pady=20)
+        ctk.CTkLabel(self.footer, text="Sesión activa", font=("Helvetica", 11), text_color=COLOR_TEXT_MUTED).pack(anchor="w")
 
-        self.lbl_usuario = ctk.CTkLabel(
-            self.footer,
-            text="",
-            font=("Helvetica", 12, "bold"),
-            text_color=COLOR_PRIMARY,
-            anchor="w",
-            wraplength=255
-        )
+        self.lbl_usuario = ctk.CTkLabel(self.footer, text="", font=("Helvetica", 13, "bold"), text_color=COLOR_PRIMARY)
         self.lbl_usuario.pack(anchor="w")
 
-        self.lbl_rol = ctk.CTkLabel(
-            self.footer,
-            text="",
-            font=("Helvetica", 10, "bold"),
-            text_color="#1e293b",
-            anchor="w"
-        )
-        self.lbl_rol.pack(anchor="w", pady=(0, 4))
+        self.lbl_rol = ctk.CTkLabel(self.footer, text="", font=("Helvetica", 11, "bold"), text_color="#1e293b")
+        self.lbl_rol.pack(anchor="w", pady=(0, 6))
 
         ctk.CTkButton(
             self.footer,
@@ -4092,10 +3915,9 @@ class MainDashboardView(VistaBase):
             text_color="#b91c1c",
             hover_color="#cbd5e1",
             anchor="w",
-            height=30,
-            font=("Helvetica", 11, "bold"),
+            font=("Helvetica", 12, "bold"),
             command=self.cerrar_sesion
-        ).pack(fill="x", pady=(2, 0))
+        ).pack(fill="x", pady=(4, 0))
 
     def _construir_menu_por_rol(self, rol: str) -> str:
         for w in self.menu_container.winfo_children():
@@ -4111,7 +3933,7 @@ class MainDashboardView(VistaBase):
                 text_color=COLOR_PRIMARY,
                 hover_color=COLOR_SIDEBAR_ACTIVE,
                 anchor="w",
-                height=36,
+                height=42,
                 font=("Helvetica", 12, "bold"),
                 corner_radius=0,
                 command=lambda t=titulo: self.cambiar_vista(t)
@@ -4119,19 +3941,18 @@ class MainDashboardView(VistaBase):
             btn.pack(fill="x", pady=1)
             self.nav_buttons[titulo] = btn
 
-        # Fijar siempre el menú al 130% sin alterarlo al cambiar el tamaño de letra global
-        self.acc.aplicar_a_widget(self.sidebar, factor_forzado=self.ESCALA_MENU_FIJA)
+        self.acc.aplicar_a_widget(self.menu_container)
         return modulos_permitidos[0]
 
     def actualizar_datos(self):
         user = self.sesion.get_usuario_actual()
         if not user:
             return
-        self.lbl_usuario.configure(text=acotar_texto(user["nombre"], 24))
+        self.lbl_usuario.configure(text=user["nombre"])
         self.lbl_rol.configure(text=f"Rol: {user['rol']}")
         vista_inicial = self._construir_menu_por_rol(user["rol"])
         self.cambiar_vista(vista_inicial)
-        self.acc.aplicar_a_widget(self.content_area)
+        self.acc.aplicar_a_widget(self)
 
     def actualizar_catalogos(self):
         user = self.sesion.get_usuario_actual()
@@ -4140,13 +3961,7 @@ class MainDashboardView(VistaBase):
             vista = self.vistas.get(nombre)
             if vista is not None:
                 vista.actualizar_datos()
-        self.acc.aplicar_a_widget(self.content_area)
-
-    def reajustar_vista_activa_por_zoom(self):
-        vista = self.vistas.get(self.vista_activa_nombre)
-        if vista is not None:
-            vista.reajustar_por_zoom()
-        self.acc.aplicar_a_widget(self.content_area)
+        self.acc.aplicar_a_widget(self)
 
     def cambiar_vista(self, nombre_vista: str):
         user = self.sesion.get_usuario_actual()
@@ -4155,13 +3970,12 @@ class MainDashboardView(VistaBase):
             messagebox.showwarning("Acceso restringido", f"Tu rol ({user['rol']}) no tiene permisos para acceder a '{nombre_vista}'.")
             return
 
-        self.vista_activa_nombre = nombre_vista
         for k, btn in self.nav_buttons.items():
             btn.configure(fg_color=COLOR_SIDEBAR_ACTIVE if k == nombre_vista else "transparent")
         vista = self.vistas[nombre_vista]
         vista.actualizar_datos()
         vista.tkraise()
-        self.acc.aplicar_a_widget(self.content_area)
+        self.acc.aplicar_a_widget(self)
 
     def cerrar_sesion(self):
         self.sesion.cerrar_sesion()
@@ -4200,12 +4014,9 @@ class SistemaAbarrotesApp(ctk.CTk):
         self.mostrar_login()
 
     def _al_cambiar_escala_letra(self):
-        """
-        Reescala únicamente el área de contenido y la vista de login;
-        el menú lateral permanece fijo al 130% sin moverse.
-        """
-        self.acc.aplicar_a_widget(self.login_view)
-        self.dashboard_view.reajustar_vista_activa_por_zoom()
+        """Mantiene la barra lateral estática y reescala fuentes dentro de sus límites."""
+        self.dashboard_view.sidebar.configure(width=255)
+        self.acc.aplicar_a_widget(self)
 
     def iniciar_dashboard(self):
         self.dashboard_view.actualizar_datos()
